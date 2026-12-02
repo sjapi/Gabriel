@@ -16,11 +16,11 @@ import Testing
     }
 
     @Test func callbacksNeverOverlap() {
-        Recorder.activeLock.withLock { Recorder.overlaps = 0 }
+        let monitor = OverlapMonitor()
         let client = Client()
-        let recorders = (0..<20).map { _ in client.start(server.url("/stream/5")) }
+        let recorders = (0..<20).map { _ in client.start(server.url("/stream/5"), recorder: Recorder(monitor: monitor)) }
         for r in recorders { #expect(r.wait(30)) }
-        #expect(Recorder.activeLock.withLock { Recorder.overlaps } == 0)
+        #expect(monitor.overlaps == 0)
     }
 
     @Test func requestsCanStartFromManyThreads() {

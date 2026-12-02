@@ -43,6 +43,9 @@ enum Resources {
 /// Owns a cn_client for one test.
 final class Client {
     let raw: OpaquePointer
+    /// Callback contexts are unretained, so the client keeps them alive until it is destroyed.
+    private var started: [Recorder] = []
+    private let startedLock = NSLock()
 
     init(_ configure: (inout cn_config) -> Void = { _ in }) {
         var config = cn_config_default()
@@ -60,7 +63,7 @@ final class Client {
         }
     }
 
-    deinit { cn_client_destroy(raw) }
+    deinit { cn_client_destroy(raw) }   // completes every started request before returning
 
     /// Starts a request and returns its recorder; strings are copied by the client.
     @discardableResult
@@ -90,6 +93,7 @@ final class Client {
                 }
             }
         }
+        startedLock.withLock { started.append(recorder) }
         recorder.task = start()
         return recorder
     }
@@ -107,10 +111,10 @@ final class Client {
 final class Recorder: @unchecked Sendable {
     private let lock = NSLock()
     private let done = DispatchSemaphore(value: 0)
-    /// Shared detector: set while any recorder callback runs.
-    nonisolated(unsafe) static var active = 0
-    nonisolated(unsafe) static var overlaps = 0
-    static let activeLock = NSLock()
+    /// Optional detector shared by the recorders of one client.
+    let monitor: OverlapMonitor?
+
+    init(monitor: OverlapMonitor? = nil) { self.monitor = monitor }
 
     var task: cn_task = 0
     private(set) var events: [String] = []
@@ -133,19 +137,8 @@ final class Recorder: @unchecked Sendable {
 
     func wait(_ seconds: Double = 15) -> Bool { done.wait(timeout: .now() + seconds) == .success }
 
-    private func enter() {
-        Recorder.activeLock.lock()
-        if Recorder.active > 0 { Recorder.overlaps += 1 }
-        Recorder.active += 1
-        Recorder.activeLock.unlock()
-        usleep(200)   // widen the window so overlapping callbacks would be caught
-    }
-
-    private func leave() {
-        Recorder.activeLock.lock()
-        Recorder.active -= 1
-        Recorder.activeLock.unlock()
-    }
+    private func enter() { monitor?.enter() }
+    private func leave() { monitor?.leave() }
 
     var callbacks: cn_callbacks {
         cn_callbacks(
@@ -196,3 +189,20 @@ final class Recorder: @unchecked Sendable {
 func pattern(_ n: Int) -> Data { Data((0..<n).map { UInt8(($0 * 31) % 251) }) }
 
 let liveTestsEnabled = ProcessInfo.processInfo.environment["CUINET_OFFLINE"] == nil
+
+/// Counts callbacks that run while another callback of the same client is running.
+final class OverlapMonitor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = 0
+    private(set) var overlaps = 0
+
+    func enter() {
+        lock.withLock {
+            if active > 0 { overlaps += 1 }
+            active += 1
+        }
+        usleep(200)   // widen the window so overlapping callbacks would be caught
+    }
+
+    func leave() { lock.withLock { active -= 1 } }
+}
