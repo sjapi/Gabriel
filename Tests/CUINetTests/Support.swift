@@ -32,7 +32,7 @@ final class TestServer {
 enum Resources {
     static func path(_ file: String) -> String {
         let name = (file as NSString).deletingPathExtension, ext = (file as NSString).pathExtension
-        return Bundle.module.path(forResource: name, ofType: ext, inDirectory: "Resources")!
+        return Bundle.module.path(forResource: name, ofType: ext, inDirectory: "Fixtures")!
     }
 
     static var pin: String {

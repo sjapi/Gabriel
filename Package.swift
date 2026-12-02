@@ -28,7 +28,7 @@ let package = Package(
         // In-process HTTP/HTTPS server used only by the tests.
         .target(name: "CUINetTestSupport", dependencies: ["COpenSSL"], path: "Tests/CUINetTestSupport",
                 linkerSettings: [.linkedLibrary("z")]),
-        .testTarget(name: "CUINetTests", dependencies: ["CUINet", "CUINetTestSupport"], resources: [.copy("Resources")]),
+        .testTarget(name: "CUINetTests", dependencies: ["CUINet", "CUINetTestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "CUINetKitTests", dependencies: ["CUINetKit", "CUINetTestSupport"]),
     ],
     cLanguageStandard: .c11
