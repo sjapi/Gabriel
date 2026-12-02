@@ -1,0 +1,65 @@
+import CUINet
+import Foundation
+import Testing
+
+@Suite struct RequestTests {
+    let server = TestServer()
+    let client = Client()
+
+    @Test func getReturnsBodyAndStatus() {
+        let r = client.fetch(server.url("/get"))
+        #expect(r.error == CN_OK)
+        #expect(r.status == 200)
+        #expect(r.text == "GET /get")
+        #expect(r.httpVersion == 11)
+    }
+
+    @Test(arguments: ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+    func methodsAreSent(method: String) {
+        let r = client.fetch(server.url("/method"), method: method)
+        #expect(r.text == method)
+    }
+
+    @Test func headIsSentWithoutBody() {
+        let r = client.fetch(server.url("/get"), method: "HEAD")
+        #expect(r.error == CN_OK && r.status == 200 && r.body.isEmpty)
+        #expect(r.header("Content-Length") == ["8"])
+    }
+
+    @Test func customHeadersAreSent() {
+        let r = client.fetch(server.url("/headers"), headers: [("X-Token", "abc 123"), ("Accept", "text/plain")])
+        #expect(r.text.contains("X-Token: abc 123"))
+        #expect(r.text.contains("Accept: text/plain"))
+    }
+
+    @Test func defaultUserAgentIdentifiesCUINet() {
+        let r = client.fetch(server.url("/headers"))
+        #expect(r.text.contains("User-Agent: CUINet/"))
+    }
+
+    @Test func customUserAgent() {
+        let custom = Client(userAgent: "Demo/1.0")
+        let r = custom.fetch(server.url("/headers"))
+        #expect(r.text.contains("User-Agent: Demo/1.0"))
+    }
+
+    @Test func postBodyIsEchoed() {
+        let body = Data("{\"hello\":\"world\"}".utf8)
+        let r = client.fetch(server.url("/echo"), method: "POST", headers: [("Content-Type", "application/json")], body: body)
+        #expect(r.body == body)
+        #expect(r.header("Content-Type") == ["application/json"])
+        #expect(r.metrics.bytes_sent == UInt64(body.count))
+    }
+
+    @Test func largeUploadIsEchoed() {
+        let body = pattern(3 * 1024 * 1024)
+        let r = client.fetch(server.url("/echo"), method: "PUT", body: body, timeout: 30)
+        #expect(r.error == CN_OK)
+        #expect(r.body == body)
+    }
+
+    @Test func emptyPostBodyIsAllowed() {
+        let r = client.fetch(server.url("/echo"), method: "POST", body: Data())
+        #expect(r.error == CN_OK && r.body.isEmpty)
+    }
+}

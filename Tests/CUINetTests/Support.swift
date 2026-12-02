@@ -1,0 +1,195 @@
+import CUINet
+import CUINetTestSupport
+import Foundation
+import Testing
+
+/// A running in-process test server.
+final class TestServer {
+    let raw: OpaquePointer
+    let scheme: String
+
+    init(tls: Bool = false) {
+        if tls {
+            raw = ts_server_start(Resources.path("server.pem"), Resources.path("server-key.pem"))
+            scheme = "https"
+        } else {
+            raw = ts_server_start(nil, nil)
+            scheme = "http"
+        }
+    }
+
+    deinit { ts_server_stop(raw) }
+
+    var port: UInt16 { ts_server_port(raw) }
+    var connections: UInt32 { ts_server_connections(raw) }
+
+    /// TLS tests use "localhost" so the certificate's name matches.
+    func url(_ path: String) -> String {
+        "\(scheme)://\(scheme == "https" ? "localhost" : "127.0.0.1"):\(port)\(path)"
+    }
+}
+
+enum Resources {
+    static func path(_ file: String) -> String {
+        let name = (file as NSString).deletingPathExtension, ext = (file as NSString).pathExtension
+        return Bundle.module.path(forResource: name, ofType: ext, inDirectory: "Resources")!
+    }
+
+    static var pin: String {
+        try! String(contentsOfFile: path("server-pin.txt"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Owns a cn_client for one test.
+final class Client {
+    let raw: OpaquePointer
+
+    init(_ configure: (inout cn_config) -> Void = { _ in }) {
+        var config = cn_config_default()
+        configure(&config)
+        raw = cn_client_create(&config)
+    }
+
+    /// Variant that keeps C strings alive while the config is used.
+    convenience init(caFile: String? = nil, pin: String? = nil, connectTimeout: Double = 0, userAgent: String? = nil) {
+        self.init { config in
+            config.connect_timeout = connectTimeout
+            config.ca_file = caFile.map { UnsafePointer(strdup($0)) }
+            config.pinned_public_key = pin.map { UnsafePointer(strdup($0)) }
+            config.user_agent = userAgent.map { UnsafePointer(strdup($0)) }
+        }
+    }
+
+    deinit { cn_client_destroy(raw) }
+
+    /// Starts a request and returns its recorder; strings are copied by the client.
+    @discardableResult
+    func start(_ url: String, method: String = "GET", headers: [(String, String)] = [], body: Data? = nil,
+               timeout: Double = 10, maxRedirects: UInt32 = 10, recorder: Recorder = Recorder()) -> Recorder {
+        let names = headers.map { strdup($0.0)! }, values = headers.map { strdup($0.1)! }
+        defer { (names + values).forEach { free($0) } }
+        var cHeaders = zip(names, values).map { cn_header(name: $0, value: $1) }
+        var request = cn_request_make(method, url)
+        request.timeout = timeout
+        request.max_redirects = maxRedirects
+        request.header_count = cHeaders.count
+        var callbacks = recorder.callbacks
+        let start: () -> cn_task = {
+            cHeaders.withUnsafeMutableBufferPointer { h in
+                request.headers = UnsafePointer(h.baseAddress)
+                if let body {
+                    return body.withUnsafeBytes { b in
+                        request.body = b.baseAddress
+                        request.body_length = b.count
+                        return cn_client_start(self.raw, &request, &callbacks)
+                    }
+                }
+                return cn_client_start(self.raw, &request, &callbacks)
+            }
+        }
+        recorder.task = start()
+        return recorder
+    }
+
+    /// Runs a request to completion.
+    func fetch(_ url: String, method: String = "GET", headers: [(String, String)] = [], body: Data? = nil,
+               timeout: Double = 10, maxRedirects: UInt32 = 10) -> Recorder {
+        let r = start(url, method: method, headers: headers, body: body, timeout: timeout, maxRedirects: maxRedirects)
+        #expect(r.wait(), "request did not complete")
+        return r
+    }
+}
+
+/// Records callbacks of one request. Callbacks arrive on the client's network thread.
+final class Recorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private let done = DispatchSemaphore(value: 0)
+    /// Shared detector: set while any recorder callback runs.
+    nonisolated(unsafe) static var active = 0
+    nonisolated(unsafe) static var overlaps = 0
+    static let activeLock = NSLock()
+
+    var task: cn_task = 0
+    private(set) var events: [String] = []
+    private(set) var status = 0
+    private(set) var httpVersion = 0
+    private(set) var url = ""
+    private(set) var headers: [(String, String)] = []
+    private(set) var body = Data()
+    private(set) var chunks = 0
+    private(set) var error: cn_error?
+    private(set) var message = ""
+    private(set) var metrics = cn_metrics()
+    private(set) var completions = 0
+
+    var text: String { String(decoding: body, as: UTF8.self) }
+
+    func header(_ name: String) -> [String] {
+        headers.filter { $0.0.caseInsensitiveCompare(name) == .orderedSame }.map(\.1)
+    }
+
+    func wait(_ seconds: Double = 15) -> Bool { done.wait(timeout: .now() + seconds) == .success }
+
+    private func enter() {
+        Recorder.activeLock.lock()
+        if Recorder.active > 0 { Recorder.overlaps += 1 }
+        Recorder.active += 1
+        Recorder.activeLock.unlock()
+        usleep(200)   // widen the window so overlapping callbacks would be caught
+    }
+
+    private func leave() {
+        Recorder.activeLock.lock()
+        Recorder.active -= 1
+        Recorder.activeLock.unlock()
+    }
+
+    var callbacks: cn_callbacks {
+        cn_callbacks(
+            context: Unmanaged.passUnretained(self).toOpaque(),
+            on_response: { ctx, response in
+                let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
+                r.enter()
+                let p = response!.pointee
+                let headers = (0..<p.header_count).map { i in
+                    (String(cString: p.headers[i].name), String(cString: p.headers[i].value))
+                }
+                r.lock.withLock {
+                    r.events.append("response")
+                    r.status = Int(p.status)
+                    r.httpVersion = Int(p.http_version)
+                    r.url = String(cString: p.url)
+                    r.headers = headers
+                }
+                r.leave()
+            },
+            on_data: { ctx, data, length in
+                let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
+                r.enter()
+                r.lock.withLock {
+                    if r.events.last != "data" { r.events.append("data") }
+                    r.body.append(data!.assumingMemoryBound(to: UInt8.self), count: length)
+                    r.chunks += 1
+                }
+                r.leave()
+            },
+            on_complete: { ctx, error, message, metrics in
+                let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
+                r.enter()
+                r.lock.withLock {
+                    r.events.append("complete")
+                    r.error = error
+                    r.message = message.map { String(cString: $0) } ?? ""
+                    r.metrics = metrics!.pointee
+                    r.completions += 1
+                }
+                r.leave()
+                r.done.signal()
+            })
+    }
+}
+
+/// The byte pattern served by /bytes/<n>.
+func pattern(_ n: Int) -> Data { Data((0..<n).map { UInt8(($0 * 31) % 251) }) }
+
+let liveTestsEnabled = ProcessInfo.processInfo.environment["CUINET_OFFLINE"] == nil

@@ -1,0 +1,68 @@
+import CUINet
+import Foundation
+import Testing
+
+@Suite struct CancellationTests {
+    let server = TestServer()
+
+    @Test func cancelStopsARunningRequest() {
+        let client = Client()
+        let r = client.start(server.url("/delay/5000"))
+        usleep(100_000)
+        let started = Date()
+        #expect(cn_client_cancel(client.raw, r.task))
+        #expect(r.wait(2))
+        #expect(r.error == CN_ERR_CANCELLED)
+        #expect(r.completions == 1)
+        #expect(Date().timeIntervalSince(started) < 1)
+    }
+
+    @Test func cancelImmediatelyAfterStart() {
+        let client = Client()
+        let r = client.start(server.url("/delay/1000"))
+        #expect(cn_client_cancel(client.raw, r.task))
+        #expect(r.wait(2))
+        #expect(r.error == CN_ERR_CANCELLED)
+    }
+
+    @Test func cancelUnknownOrFinishedTaskReturnsFalse() {
+        let client = Client()
+        #expect(!cn_client_cancel(client.raw, 0))
+        #expect(!cn_client_cancel(client.raw, 123_456))
+        let r = client.fetch(server.url("/get"))
+        usleep(20_000)
+        #expect(!cn_client_cancel(client.raw, r.task))
+        #expect(r.completions == 1)
+    }
+
+    @Test func destroyingClientCancelsInFlightRequests() {
+        var recorders: [Recorder] = []
+        do {
+            let client = Client()
+            for _ in 0..<5 { recorders.append(client.start(server.url("/delay/5000"))) }
+            usleep(100_000)
+        } // client destroyed here
+        for r in recorders {
+            #expect(r.completions == 1)
+            #expect(r.error == CN_ERR_CANCELLED)
+        }
+    }
+
+    @Test func otherRequestsContinueAfterACancel() {
+        let client = Client()
+        let slow = client.start(server.url("/delay/3000"))
+        let fast = client.start(server.url("/delay/100"))
+        cn_client_cancel(client.raw, slow.task)
+        #expect(fast.wait())
+        #expect(fast.error == CN_OK && fast.text == "ok")
+        #expect(slow.wait())
+        #expect(slow.error == CN_ERR_CANCELLED)
+    }
+
+    @Test func taskIDsAreUnique() {
+        let client = Client()
+        let ids = (0..<20).map { _ in client.start(server.url("/get")).task }
+        #expect(Set(ids).count == 20)
+        #expect(!ids.contains(0))
+    }
+}
