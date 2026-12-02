@@ -23,7 +23,7 @@ import Testing
     @Test func headIsSentWithoutBody() {
         let r = client.fetch(server.url("/get"), method: "HEAD")
         #expect(r.error == CN_OK && r.status == 200 && r.body.isEmpty)
-        #expect(r.header("Content-Length") == ["8"])
+        #expect(r.header("Content-Length") == ["9"])   // length of "HEAD /get", body not sent
     }
 
     @Test func customHeadersAreSent() {

@@ -69,22 +69,25 @@ final class Client {
         let names = headers.map { strdup($0.0)! }, values = headers.map { strdup($0.1)! }
         defer { (names + values).forEach { free($0) } }
         var cHeaders = zip(names, values).map { cn_header(name: $0, value: $1) }
-        var request = cn_request_make(method, url)
-        request.timeout = timeout
-        request.max_redirects = maxRedirects
-        request.header_count = cHeaders.count
         var callbacks = recorder.callbacks
+        // C strings must outlive cn_client_start, which copies them
         let start: () -> cn_task = {
-            cHeaders.withUnsafeMutableBufferPointer { h in
-                request.headers = UnsafePointer(h.baseAddress)
-                if let body {
-                    return body.withUnsafeBytes { b in
-                        request.body = b.baseAddress
-                        request.body_length = b.count
-                        return cn_client_start(self.raw, &request, &callbacks)
+            method.withCString { cMethod in
+                url.withCString { cURL in
+                    cHeaders.withUnsafeMutableBufferPointer { h in
+                        var request = cn_request_make(cMethod, cURL)
+                        request.timeout = timeout
+                        request.max_redirects = maxRedirects
+                        request.headers = UnsafePointer(h.baseAddress)
+                        request.header_count = h.count
+                        guard let body else { return cn_client_start(self.raw, &request, &callbacks) }
+                        return body.withUnsafeBytes { b in
+                            request.body = b.baseAddress ?? UnsafeRawPointer(bitPattern: 1)
+                            request.body_length = b.count
+                            return cn_client_start(self.raw, &request, &callbacks)
+                        }
                     }
                 }
-                return cn_client_start(self.raw, &request, &callbacks)
             }
         }
         recorder.task = start()

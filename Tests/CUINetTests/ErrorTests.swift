@@ -39,22 +39,24 @@ import Testing
         var callbacks = r.callbacks
         var request = cn_request_make("GET", nil)
         #expect(cn_client_start(client.raw, &request, &callbacks) == 0)
-        request = cn_request_make("GET", "")
-        #expect(cn_client_start(client.raw, &request, &callbacks) == 0)
-        request = cn_request_make("GET", "ftp://example.com/file")
-        #expect(cn_client_start(client.raw, &request, &callbacks) == 0)
-        request = cn_request_make("GET", "not a url")
-        #expect(cn_client_start(client.raw, &request, &callbacks) == 0)
-        request = cn_request_make("GET", server.url("/get"))
-        #expect(cn_client_start(nil, &request, &callbacks) == 0)
-        #expect(cn_client_start(client.raw, nil, &callbacks) == 0)
-        #expect(cn_client_start(client.raw, &request, nil) == 0)
+        for bad in ["", "ftp://example.com/file", "not a url"] {
+            bad.withCString { url in
+                request = cn_request_make("GET", url)
+                #expect(cn_client_start(client.raw, &request, &callbacks) == 0)
+            }
+        }
+        server.url("/get").withCString { url in
+            request = cn_request_make("GET", url)
+            #expect(cn_client_start(nil, &request, &callbacks) == 0)
+            #expect(cn_client_start(client.raw, nil, &callbacks) == 0)
+            #expect(cn_client_start(client.raw, &request, nil) == 0)
+        }
         usleep(50_000)
         #expect(r.completions == 0)
     }
 
     @Test func requestDefaults() {
-        let request = cn_request_make(nil, "http://example.com")
+        let request = cn_request_make(nil, nil)
         #expect(request.method == nil || String(cString: request.method) == "GET")
         #expect(request.timeout == 60)
         #expect(request.max_redirects == 10)
