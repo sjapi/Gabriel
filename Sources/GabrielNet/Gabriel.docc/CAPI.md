@@ -34,5 +34,6 @@ Request data is copied when a request starts, so it may live on the stack.
 TLS certificates are verified against the system trust store unless
 `gab_config.ca_file` names a PEM bundle; `pinned_public_key` adds pinning.
 
-The C reference is generated from the comments in `gabriel.h`; see the
-CGabriel module in this documentation.
+The C reference is generated from the comments in `gabriel.h`:
+
+- ``CGabriel``

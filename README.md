@@ -14,6 +14,12 @@ CCurl, COpenSSL     xcframeworks built from Vendor/curl and Vendor/openssl
 TLS certificates are verified with the system trust store (Apple SecTrust)
 unless a CA file is configured. Certificate pinning is supported.
 
+## Documentation
+
+https://sjapi.github.io/Gabriel/: guides (getting started, authentication,
+errors and retries, testing, downloads, Apple platform limits, C API) and the
+full Swift and C reference. Build it locally with `scripts/docs.sh --serve`.
+
 ## Why
 
 URLSession is closed source and works only on Apple platforms. Gabriel is
