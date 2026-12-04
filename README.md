@@ -7,11 +7,11 @@
 A small, fully open-source HTTP client: a C API on top of
 libcurl and OpenSSL built from source, plus a thin Swift async/await layer.
 
-```
-GabrielNet (Swift)   import GabrielNet: Gabriel(baseURL:).get / post / download
-CGabriel (C)         gabriel.h, gab_* — one network thread, libcurl multi interface
-CCurl, COpenSSL     xcframeworks built from Vendor/curl and Vendor/openssl
-```
+| Layer | What |
+|---|---|
+| `GabrielNet` (Swift) | `import GabrielNet`, then `Gabriel(baseURL:)` with `get`, `post`, `download`, … |
+| `CGabriel` (C) | `gabriel.h`, `gab_*`: one network thread driving the libcurl multi interface |
+| `CCurl`, `COpenSSL` | xcframeworks built from `Vendor/curl` and `Vendor/openssl` |
 
 TLS certificates are verified with the system trust store (Apple SecTrust)
 unless a CA file is configured. Certificate pinning is supported.

@@ -9,7 +9,7 @@ A client owns one network thread that drives all transfers through libcurl's
 multi interface. Requests start and cancel from any thread; callbacks run on
 the network thread in this order for each request:
 
-```
+```text
 on_response (at most once)  ->  on_data (zero or more)  ->  on_complete (exactly once)
 ```
 
