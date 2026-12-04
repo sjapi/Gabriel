@@ -1,11 +1,13 @@
 # Gabriel
 
-A small, fully open-source HTTP client for iOS and macOS: a C API on top of
+**Networking for iOS and macOS.** Named after the archangel who carried messages.
+
+A small, fully open-source HTTP client: a C API on top of
 libcurl and OpenSSL built from source, plus a thin Swift async/await layer.
 
 ```
-GabrielNet (Swift)   HTTPClient.data(for:) / stream(for:)
-Gabriel (C)          gabriel.h — one network thread, libcurl multi interface
+GabrielNet (Swift)   import GabrielNet: Gabriel(baseURL:).get / post / download
+CGabriel (C)         gabriel.h, gab_* — one network thread, libcurl multi interface
 CCurl, COpenSSL     xcframeworks built from Vendor/curl and Vendor/openssl
 ```
 
@@ -63,7 +65,9 @@ git add Vendor deps.lock && git commit
 ## Usage
 
 ```swift
-let api = HTTPClient(baseURL: URL(string: "https://api.example.com/v1")!) {
+import GabrielNet
+
+let api = Gabriel(baseURL: URL(string: "https://api.example.com/v1")!) {
     $0.auth = .bearer(token: { await store.token }, refresh: { try await store.refresh() })
     $0.decoder.keyDecodingStrategy = .convertFromSnakeCase   // if the API uses snake_case
 }
@@ -73,19 +77,19 @@ let found: [User] = try await api.get("users", query: ["q": "anna", "page": 2])
 let made: User = try await api.post("users", body: .json(NewUser(name: "Anna")))
 try await api.delete("users/42")
 
-let page = try await api.get("feed")              // HTTPResult: status, headers, text, decode(_:)
+let page = try await api.get("feed")              // Gabriel.Response: status, headers, text, decode(_:)
 let next = page.link(rel: "next")                 // pagination through the Link header
 try await api.download("files/big.zip", to: file) { received, total in }
 ```
 
 What happens on every call:
 
-- **Errors.** A status outside 200..<300 throws `HTTPError` with the response.
+- **Errors.** A status outside 200..<300 throws `Gabriel.Error` with the response.
   `try error.decode(APIError.self)` reads the server's error body.
 - **Retries.** GET, HEAD, PUT and DELETE (and POST with an `Idempotency-Key`
   header) are repeated up to 2 times on 408, 429, 500, 502, 503, 504 and on
   connection failures, with exponential backoff and jitter. `Retry-After` is
-  honoured up to 60 s. Change with `$0.retry = RetryPolicy(...)` or `.none`.
+  honoured up to 60 s. Change with `$0.retry = .init(...)` or `.none`.
 - **Auth.** `.bearer(token:refresh:)`, `.basic(user:password:)` or
   `.header(name:value:)`. After a 401 the token is refreshed once for all
   waiting requests, then each request is repeated once.
@@ -99,18 +103,18 @@ What happens on every call:
 Hooks and tests:
 
 ```swift
-let api = HTTPClient(baseURL: url) {
+let api = Gabriel(baseURL: url) {
     $0.onRequest = { request in request.setValue(sign(request), forHeader: "X-Signature") }
     $0.onResponse = { request, result in print(request.method, request.url, result.status) }
 }
 
 // no network in unit tests
-let stub = HTTPClient(baseURL: url) {
-    $0.transport = { request in HTTPResult(status: 200, body: Data(#"{"id":1}"#.utf8)) }
+let stub = Gabriel(baseURL: url) {
+    $0.transport = { request in Gabriel.Response(status: 200, body: Data(#"{"id":1}"#.utf8)) }
 }
 ```
 
-Low level, for full control: `client.data(for: HTTPRequest(...))` and
+Low level, for full control: `client.data(for: Gabriel.Request(...))` and
 `client.stream(for:)`, or the C API:
 
 ```c
