@@ -1,0 +1,1756 @@
+# Gabriel
+
+> HTTP client for iOS 17+ and macOS 14+: Swift async/await API (module `GabrielNet`, type `Gabriel`) over a C core built on libcurl and OpenSSL. One client per API, typed JSON with `Codable`, retries, bearer token refresh, downloads, stubs for tests.
+
+Things agents get wrong:
+
+- The module is `GabrielNet`: write `import GabrielNet`, not `import Gabriel`. The type is `Gabriel`.
+- The SwiftPM product is `GabrielNet`: `.product(name: "GabrielNet", package: "Gabriel")`.
+- curl and OpenSSL are built from source by `scripts/build-deps.sh` into `Artifacts/`; until they are built the package does not compile. Add it as a local package (`.package(path: "../Gabriel")`) after building.
+- Errors are `Gabriel.Error` (`kind`, `status`, `response`, `decode(_:)`); a non-2xx status throws.
+- Paths are relative to `baseURL`: `api.get("users/42")`, no leading slash needed.
+- Tests: set `$0.transport` to a closure returning `Gabriel.Response`; no network, no URLProtocol.
+
+
+---
+
+# GabrielNet
+
+Networking for iOS and macOS: a small C HTTP client over libcurl and OpenSSL, with a Swift API you can learn in a minute.
+
+## Overview
+
+One type, `Gabriel`, does all the work. Create one per API and share it.
+
+```swift
+import GabrielNet
+
+let api = Gabriel(baseURL: URL(string: "https://api.example.com/v1")!)
+
+let user: User = try await api.get("users/42")
+let made: User = try await api.post("users", body: .json(NewUser(name: "Anna")))
+try await api.delete("users/42")
+```
+
+Every call checks the status, retries what is safe to retry, refreshes expired
+tokens and decodes JSON. Everything underneath is open source and built from
+source: the C core, libcurl and OpenSSL.
+
+---
+
+# Getting Started
+
+Add the package, create a client and make your first requests.
+
+## Add the package
+
+Gabriel links curl and OpenSSL built from source. Build them once:
+
+```sh
+git clone https://github.com/sjapi/Gabriel.git
+cd Gabriel
+git submodule update --init --depth 1 Vendor/curl Vendor/openssl
+brew install cmake
+scripts/build-deps.sh
+```
+
+Then add the folder as a local package in Xcode, or in `Package.swift`:
+
+```swift
+.package(path: "../Gabriel")
+// target dependency:
+.product(name: "GabrielNet", package: "Gabriel")
+```
+
+## Create a client
+
+A client keeps connections, DNS answers and TLS sessions warm, so create one
+per API and keep it:
+
+```swift
+import GabrielNet
+
+let api = Gabriel(baseURL: URL(string: "https://api.example.com/v1")!) {
+    $0.headers = ["X-App-Version": "1.4"]
+    $0.timeout = 30
+}
+```
+
+Paths are added to the base URL, including its path: `api.get("users")` asks
+for `https://api.example.com/v1/users`. A full URL is used as is.
+
+## Read JSON
+
+Say what type you expect and the response is decoded:
+
+```swift
+struct User: Decodable {
+    var id: Int
+    var name: String
+}
+
+let user: User = try await api.get("users/42")
+let found: [User] = try await api.get("users", query: ["q": "anna", "page": 2])
+```
+
+Dates in ISO 8601 work out of the box, with or without fractional seconds.
+For snake_case APIs, change the decoder once:
+
+```swift
+let api = Gabriel(baseURL: url) {
+    $0.decoder.keyDecodingStrategy = .convertFromSnakeCase
+    $0.encoder.keyEncodingStrategy = .convertToSnakeCase
+}
+```
+
+## Send data
+
+Pick a body; each kind sets its own `Content-Type`:
+
+```swift
+try await api.post("users", body: .json(NewUser(name: "Anna")))
+try await api.post("login", body: .form(["user": "anna", "password": secret]))
+try await api.post("photos", body: .multipart([
+    .text("title", "Cat"),
+    .init(name: "photo", data: jpeg, filename: "cat.jpg", contentType: "image/jpeg"),
+]))
+try await api.put("avatar", body: .data(png, contentType: "image/png"))
+```
+
+## Read anything else
+
+Without a type you get the `Gabriel.Response` itself:
+
+```swift
+let page = try await api.get("feed")
+print(page.status, page.text, page.value(forHeader: "ETag") ?? "")
+let next = page.link(rel: "next")      // pagination through the Link header
+```
+
+Methods other than the common five go through `send(_:_:)`,
+and any string is a method: `try await api.send("PROPFIND", "files")`.
+
+---
+
+# Errors and Retries
+
+One error type, and retries that are safe by default.
+
+## One error to catch
+
+Every failure is a `Gabriel.Error`. Its `Gabriel.Error.kind-swift.property` says what
+happened: `.http` when the server answered with a status outside 200..<300,
+or a transport problem such as `.timeout`, `.connect` or `.tls`.
+
+```swift
+do {
+    let user: User = try await api.get("users/42")
+} catch let error as Gabriel.Error where error.status == 404 {
+    showNotFound()
+} catch let error as Gabriel.Error where error.kind == .http {
+    let problem = try? error.decode(APIProblem.self)   // the server's error body
+    show(problem?.message ?? "\(error)")
+} catch {
+    show("\(error)")                                   // "timeout: ...", "HTTP 500: ..."
+}
+```
+
+Cancelling the task cancels the transfer and throws `CancellationError`.
+
+## Retries
+
+These requests are repeated automatically, up to 2 times:
+
+- methods that are safe to repeat: GET, HEAD, PUT, DELETE, OPTIONS, TRACE,
+  and POST or PATCH that carry an `Idempotency-Key` header;
+- after statuses 408, 429, 500, 502, 503 and 504, or a lost connection.
+
+The wait grows exponentially with random jitter, so many clients do not hit a
+recovering server at the same moment. A `Retry-After` header is honoured, up
+to `Gabriel.Retry.maxRetryAfter` (60 seconds); a longer one returns the error.
+
+```swift
+let api = Gabriel(baseURL: url) {
+    $0.retry = Gabriel.Retry(limit: 4, baseDelay: 0.5)
+}
+let once = Gabriel(baseURL: url) { $0.retry = .none }
+```
+
+A POST is never repeated on its own: the server may have created the order
+already. Send an idempotency key if your API supports one:
+
+```swift
+try await api.post("orders", body: .json(order), headers: ["Idempotency-Key": order.id])
+```
+
+---
+
+# Authentication
+
+Bearer tokens with refresh, basic auth and API keys.
+
+## Bearer tokens
+
+Give Gabriel a way to read the current token and, optionally, to refresh it:
+
+```swift
+let api = Gabriel(baseURL: url) {
+    $0.auth = .bearer(
+        token: { await session.accessToken },
+        refresh: { try await session.refresh() }   // must store the new token
+    )
+}
+```
+
+When a request gets `401 Unauthorized`:
+
+1. If another request already refreshed the token meanwhile, the request is
+   simply repeated with the new one.
+2. Otherwise `refresh` runs. Requests that fail at the same moment wait for
+   this one refresh instead of starting their own.
+3. The request is repeated once. A second 401 is thrown as
+   `Gabriel.Error` with status 401: log the user out there.
+
+## Basic auth and API keys
+
+```swift
+let staging = Gabriel(baseURL: url) { $0.auth = .basic(user: "qa", password: secret) }
+let maps = Gabriel(baseURL: url) { $0.auth = .header(name: "X-API-Key", value: key) }
+```
+
+## Signing requests
+
+For anything else, change each request just before it is sent:
+
+```swift
+let api = Gabriel(baseURL: url) {
+    $0.onRequest = { request in
+        request.setValue(sign(request), forHeader: "X-Signature")
+    }
+}
+```
+
+---
+
+# Downloads
+
+Save large responses straight to a file.
+
+`Gabriel.download(_:query:headers:to:progress:)` streams the body to disk
+instead of memory and reports progress as bytes arrive:
+
+```swift
+let file = FileManager.default.temporaryDirectory.appendingPathComponent("map.zip")
+try await api.download("maps/vietnam.zip", to: file) { received, total in
+    if let total { print("\(received * 100 / total)%") }
+}
+```
+
+The file appears only when the download is complete; a failed or cancelled
+download leaves nothing behind. Downloads have no overall timeout and are not
+retried.
+
+For other streaming, such as server-sent events, use the low-level
+`Gabriel.stream(for:)`, which yields the body piece by piece.
+
+---
+
+# Testing
+
+Test code that uses Gabriel without a network.
+
+Set a `Gabriel.Transport` to answer requests yourself. Auth, retries, status
+checks and JSON decoding still run, so tests cover your real behaviour:
+
+```swift
+let api = Gabriel(baseURL: URL(string: "https://api.example.com")!) {
+    $0.transport = { request in
+        switch request.url.path {
+        case "/users/42": Gabriel.Response(body: Data(#"{"id":42,"name":"Anna"}"#.utf8))
+        default: Gabriel.Response(status: 404)
+        }
+    }
+}
+
+let user: User = try await api.get("users/42")
+```
+
+Throw `Gabriel.Error` from the transport to simulate network failures:
+
+```swift
+$0.transport = { _ in throw Gabriel.Error(.timeout, "offline") }
+```
+
+To see what your app sends, record requests in `Gabriel.Configuration.onResponse`,
+which also sees responses that are going to be retried.
+
+---
+
+# Apple Platform Limits
+
+What Gabriel does not get from the system, and what to do about it.
+
+Gabriel talks to the network through BSD sockets, not through Apple's
+networking stack. That keeps it transparent and portable, but it gets none of
+the system's networking policy:
+
+- **Background.** iOS suspends an app soon after it leaves the foreground,
+  and its sockets stop. There are no background transfers like
+  `URLSession` background sessions. Wrap work that must finish in
+  `beginBackgroundTask` (about 30 seconds).
+- **Cellular and VPN On Demand.** BSD sockets do not turn on the cellular
+  radio or start a VPN On Demand connection by themselves.
+- **Proxies.** The system proxy and PAC settings are not read.
+- **Low Data Mode.** Constrained and expensive networks are not taken into
+  account.
+- **App Transport Security** does not apply. Certificates are checked by
+  Gabriel itself: the system trust store through SecTrust, a CA file, and
+  optional public-key pinning.
+- **HTTP cache.** There is no `URLCache`; responses are not cached.
+- **HTTP/2** is not built in yet: requests use HTTP/1.1.
+- **App size.** curl and OpenSSL are linked statically; check your release build.
+- **Export compliance.** The App Store asks about encryption. Standard HTTPS
+  usually qualifies for the exemption.
+
+---
+
+# The C API
+
+Use Gabriel from C, or from any language that can call C.
+
+The Swift API is a thin layer over a C library, `CGabriel`. Its whole API is
+one header, `gabriel.h`, with every function prefixed `gab_`.
+
+A client owns one network thread that drives all transfers through libcurl's
+multi interface. Requests start and cancel from any thread; callbacks run on
+the network thread in this order for each request:
+
+```text
+on_response (at most once)  ->  on_data (zero or more)  ->  on_complete (exactly once)
+```
+
+```c
+#include "gabriel.h"
+
+static void on_data(void *ctx, const void *data, size_t length) { fwrite(data, 1, length, stdout); }
+
+static void on_complete(void *ctx, gab_error error, const char *message, const gab_metrics *m) {
+    fprintf(stderr, "%s in %.0f ms\n", gab_error_name(error), m->total * 1000);
+}
+
+gab_client *client = gab_client_create(NULL);
+gab_request request = gab_request_make("GET", "https://example.com");
+gab_callbacks callbacks = {.on_data = on_data, .on_complete = on_complete};
+gab_task task = gab_client_start(client, &request, &callbacks);
+/* ... */
+gab_client_destroy(client);   /* cancels what is still running */
+```
+
+Request data is copied when a request starts, so it may live on the stack.
+TLS certificates are verified against the system trust store unless
+`gab_config.ca_file` names a PEM bundle; `pinned_public_key` adds pinning.
+
+The C reference is generated from the comments in `gabriel.h`:
+
+- `CGabriel`
+
+---
+
+# Swift API reference
+
+### Gabriel
+
+```swift
+final class Gabriel
+```
+
+HTTP client: a C core over libcurl and OpenSSL with async/await on top.
+Thread safe; one instance per API is enough.
+
+    let api = Gabriel(baseURL: URL(string: "https://api.example.com/v1")!)
+    let user: User = try await api.get("users/42")
+
+#### Gabriel.Auth
+
+```swift
+enum Auth
+```
+
+Credentials added to every request.
+
+##### Gabriel.Auth.basic(user:password:)
+
+```swift
+case basic(user: String, password: String)
+```
+
+`Authorization: Basic base64(user:password)`.
+
+##### Gabriel.Auth.bearer(token:refresh:)
+
+```swift
+case bearer(token: () async throws -> String, refresh: (() async throws -> Void)? = nil)
+```
+
+`Authorization: Bearer <token>`. After a 401, `refresh` runs once for all
+waiting requests (it must store the new token so `token` returns it),
+then the request is repeated once.
+
+##### Gabriel.Auth.header(name:value:)
+
+```swift
+case header(name: String, value: String)
+```
+
+Any header, for API keys: `.header(name: "X-API-Key", value: key)`.
+
+#### Gabriel.Body
+
+```swift
+enum Body
+```
+
+Request body; each kind sets its own Content-Type.
+
+##### Gabriel.Body.Part
+
+```swift
+struct Part
+```
+
+One field of a multipart/form-data body.
+
+##### Gabriel.Body.Part.contentType
+
+```swift
+var contentType: String?
+```
+
+Content type; files default to `application/octet-stream`.
+
+##### Gabriel.Body.Part.data
+
+```swift
+var data: Data
+```
+
+Field content.
+
+##### Gabriel.Body.Part.filename
+
+```swift
+var filename: String?
+```
+
+File name shown to the server; makes the part a file.
+
+##### Gabriel.Body.Part.init(name:data:filename:contentType:)
+
+```swift
+init(name: String, data: Data, filename: String? = nil, contentType: String? = nil)
+```
+
+Creates a field or, with a file name, a file.
+
+##### Gabriel.Body.Part.name
+
+```swift
+var name: String
+```
+
+Form field name.
+
+##### Gabriel.Body.Part.text(_:_:)
+
+```swift
+static func text(_ name: String, _ value: String) -> Gabriel.Body.Part
+```
+
+A plain text field.
+
+##### Gabriel.Body.data(_:contentType:)
+
+```swift
+case data(Data, contentType: String = "application/octet-stream")
+```
+
+Raw bytes with the given content type.
+
+##### Gabriel.Body.form(_:)
+
+```swift
+case form(Gabriel.Query)
+```
+
+`application/x-www-form-urlencoded`, as HTML forms send.
+
+##### Gabriel.Body.json(_:)
+
+```swift
+case json(any Encodable)
+```
+
+Encoded with the client's encoder; `application/json`.
+
+##### Gabriel.Body.multipart(_:)
+
+```swift
+case multipart([Gabriel.Body.Part])
+```
+
+`multipart/form-data`, for file uploads.
+
+#### Gabriel.Configuration
+
+```swift
+struct Configuration
+```
+
+Settings of a client, fixed when it is created.
+
+##### Gabriel.Configuration.auth
+
+```swift
+var auth: Gabriel.Auth?
+```
+
+Credentials added to every request; nil sends none.
+
+##### Gabriel.Configuration.baseURL
+
+```swift
+var baseURL: URL?
+```
+
+Prefix for relative paths: "https://api.example.com/v1".
+
+##### Gabriel.Configuration.caFile
+
+```swift
+var caFile: String?
+```
+
+PEM bundle that replaces the system trust store.
+
+##### Gabriel.Configuration.connectTimeout
+
+```swift
+var connectTimeout: TimeInterval
+```
+
+Seconds to set up a connection, including TLS.
+
+##### Gabriel.Configuration.decoder
+
+```swift
+var decoder: JSONDecoder
+```
+
+Decodes typed responses: ISO 8601 dates, keys as written.
+
+##### Gabriel.Configuration.encoder
+
+```swift
+var encoder: JSONEncoder
+```
+
+Encodes `.json` bodies: ISO 8601 dates, keys as written.
+
+##### Gabriel.Configuration.headers
+
+```swift
+var headers: [String : String]
+```
+
+Sent with every request; per-call headers win.
+
+##### Gabriel.Configuration.init()
+
+```swift
+init()
+```
+
+Defaults for everything; change fields afterwards.
+
+##### Gabriel.Configuration.maxConnectionsPerHost
+
+```swift
+var maxConnectionsPerHost: Int
+```
+
+Parallel connections to one host; more requests wait in line.
+
+##### Gabriel.Configuration.onRequest
+
+```swift
+var onRequest: ((inout Gabriel.Request) async throws -> Void)?
+```
+
+Last chance to change a request, after auth: signing, logging.
+
+##### Gabriel.Configuration.onResponse
+
+```swift
+var onResponse: ((Gabriel.Request, Gabriel.Response) -> Void)?
+```
+
+Sees every response, including ones that will be retried.
+
+##### Gabriel.Configuration.pinnedPublicKey
+
+```swift
+var pinnedPublicKey: String?
+```
+
+"sha256//<base64>"; multiple pins separated by ";".
+
+##### Gabriel.Configuration.retry
+
+```swift
+var retry: Gabriel.Retry
+```
+
+When failed requests are repeated; `.none` turns retries off.
+
+##### Gabriel.Configuration.timeout
+
+```swift
+var timeout: TimeInterval
+```
+
+Whole request, seconds; 0 means no limit.
+
+##### Gabriel.Configuration.transport
+
+```swift
+var transport: Gabriel.Transport?
+```
+
+nil sends over the network; set a closure to stub responses in tests.
+
+##### Gabriel.Configuration.userAgent
+
+```swift
+var userAgent: String?
+```
+
+`User-Agent` header; nil sends "Gabriel/<version>".
+
+#### Gabriel.Error
+
+```swift
+struct Error
+```
+
+Everything that can go wrong, in one type. `.http` carries the response
+of a status outside 200..<300; the rest are transport failures.
+Cancellation is reported as CancellationError.
+
+##### Gabriel.Error.Kind
+
+```swift
+enum Kind
+```
+
+What went wrong.
+
+##### Gabriel.Error.Kind.connect
+
+```swift
+case connect
+```
+
+`http`: the server answered with an error status, see `Gabriel.Error.response`.
+The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
+(refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
+`send`, `receive`, `protocolError` (malformed response), `invalidArgument` (bad URL)
+and `internal`.
+
+##### Gabriel.Error.Kind.http
+
+```swift
+case http
+```
+
+`http`: the server answered with an error status, see `Gabriel.Error.response`.
+The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
+(refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
+`send`, `receive`, `protocolError` (malformed response), `invalidArgument` (bad URL)
+and `internal`.
+
+##### Gabriel.Error.Kind.internal
+
+```swift
+case `internal`
+```
+
+`http`: the server answered with an error status, see `Gabriel.Error.response`.
+The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
+(refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
+`send`, `receive`, `protocolError` (malformed response), `invalidArgument` (bad URL)
+and `internal`.
+
+##### Gabriel.Error.Kind.invalidArgument
+
+```swift
+case invalidArgument
+```
+
+`http`: the server answered with an error status, see `Gabriel.Error.response`.
+The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
+(refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
+`send`, `receive`, `protocolError` (malformed response), `invalidArgument` (bad URL)
+and `internal`.
+
+##### Gabriel.Error.Kind.protocolError
+
+```swift
+case protocolError
+```
+
+`http`: the server answered with an error status, see `Gabriel.Error.response`.
+The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
+(refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
+`send`, `receive`, `protocolError` (malformed response), `invalidArgument` (bad URL)
+and `internal`.
+
+##### Gabriel.Error.Kind.receive
+
+```swift
+case receive
+```
+
+`http`: the server answered with an error status, see `Gabriel.Error.response`.
+The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
+(refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
+`send`, `receive`, `protocolError` (malformed response), `invalidArgument` (bad URL)
+and `internal`.
+
+##### Gabriel.Error.Kind.resolve
+
+```swift
+case resolve
+```
+
+`http`: the server answered with an error status, see `Gabriel.Error.response`.
+The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
+(refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
+`send`, `receive`, `protocolError` (malformed response), `invalidArgument` (bad URL)
+and `internal`.
+
+##### Gabriel.Error.Kind.send
+
+```swift
+case send
+```
+
+`http`: the server answered with an error status, see `Gabriel.Error.response`.
+The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
+(refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
+`send`, `receive`, `protocolError` (malformed response), `invalidArgument` (bad URL)
+and `internal`.
+
+##### Gabriel.Error.Kind.timeout
+
+```swift
+case timeout
+```
+
+`http`: the server answered with an error status, see `Gabriel.Error.response`.
+The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
+(refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
+`send`, `receive`, `protocolError` (malformed response), `invalidArgument` (bad URL)
+and `internal`.
+
+##### Gabriel.Error.Kind.tls
+
+```swift
+case tls
+```
+
+`http`: the server answered with an error status, see `Gabriel.Error.response`.
+The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
+(refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
+`send`, `receive`, `protocolError` (malformed response), `invalidArgument` (bad URL)
+and `internal`.
+
+##### Gabriel.Error.Kind.tooManyRedirects
+
+```swift
+case tooManyRedirects
+```
+
+`http`: the server answered with an error status, see `Gabriel.Error.response`.
+The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
+(refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
+`send`, `receive`, `protocolError` (malformed response), `invalidArgument` (bad URL)
+and `internal`.
+
+##### Gabriel.Error.decode(_:using:)
+
+```swift
+func decode<T>(_ type: T.Type, using decoder: JSONDecoder = .gabriel) throws -> T where T : Decodable
+```
+
+Decodes the server's error body: `try error.decode(APIError.self)`.
+
+##### Gabriel.Error.description
+
+```swift
+var description: String { get }
+```
+
+A textual representation of this instance.
+
+Calling this property directly is discouraged. Instead, convert an
+instance of any type to a string by using the `String(describing:)`
+initializer. This initializer works with any type, and uses the custom
+`description` property for types that conform to
+`CustomStringConvertible`:
+
+    struct Point: CustomStringConvertible {
+        let x: Int, y: Int
+
+        var description: String {
+            return "(\(x), \(y))"
+        }
+    }
+
+    let p = Point(x: 21, y: 30)
+    let s = String(describing: p)
+    print(s)
+    // Prints "(21, 30)"
+
+The conversion of `p` to a string in the assignment to `s` uses the
+`Point` type's `description` property.
+
+##### Gabriel.Error.init(_:_:response:)
+
+```swift
+init(_ kind: Gabriel.Error.Kind, _ message: String = "", response: Gabriel.Response? = nil)
+```
+
+Creates an error, for example in a stub transport.
+
+##### Gabriel.Error.kind
+
+```swift
+var kind: Gabriel.Error.Kind
+```
+
+What went wrong.
+
+##### Gabriel.Error.message
+
+```swift
+var message: String
+```
+
+Readable detail from the transport; empty for `.http`.
+
+##### Gabriel.Error.response
+
+```swift
+var response: Gabriel.Response?
+```
+
+The server's answer, for `.http` errors.
+
+##### Gabriel.Error.status
+
+```swift
+var status: Int? { get }
+```
+
+Status of the response, for `.http` errors.
+
+#### Gabriel.Header
+
+```swift
+struct Header
+```
+
+One HTTP header line.
+
+##### Gabriel.Header.init(name:value:)
+
+```swift
+init(name: String, value: String)
+```
+
+Creates a header.
+
+##### Gabriel.Header.name
+
+```swift
+var name: String
+```
+
+Header name, compared case-insensitively.
+
+##### Gabriel.Header.value
+
+```swift
+var value: String
+```
+
+Header value.
+
+#### Gabriel.Method
+
+```swift
+struct Method
+```
+
+HTTP method. Any string literal works too: `"PROPFIND"`.
+
+##### Gabriel.Method.delete
+
+```swift
+static let delete: Gabriel.Method
+```
+
+DELETE: remove.
+
+##### Gabriel.Method.description
+
+```swift
+var description: String { get }
+```
+
+A textual representation of this instance.
+
+Calling this property directly is discouraged. Instead, convert an
+instance of any type to a string by using the `String(describing:)`
+initializer. This initializer works with any type, and uses the custom
+`description` property for types that conform to
+`CustomStringConvertible`:
+
+    struct Point: CustomStringConvertible {
+        let x: Int, y: Int
+
+        var description: String {
+            return "(\(x), \(y))"
+        }
+    }
+
+    let p = Point(x: 21, y: 30)
+    let s = String(describing: p)
+    print(s)
+    // Prints "(21, 30)"
+
+The conversion of `p` to a string in the assignment to `s` uses the
+`Point` type's `description` property.
+
+##### Gabriel.Method.get
+
+```swift
+static let get: Gabriel.Method
+```
+
+GET: read.
+
+##### Gabriel.Method.head
+
+```swift
+static let head: Gabriel.Method
+```
+
+HEAD: like GET, headers only.
+
+##### Gabriel.Method.init(rawValue:)
+
+```swift
+init(rawValue: String)
+```
+
+Creates a new instance with the specified raw value.
+
+If there is no value of the type that corresponds with the specified raw
+value, this initializer returns `nil`. For example:
+
+    enum PaperSize: String {
+        case A4, A5, Letter, Legal
+    }
+
+    print(PaperSize(rawValue: "Legal"))
+    // Prints "Optional(PaperSize.Legal)"
+
+    print(PaperSize(rawValue: "Tabloid"))
+    // Prints "nil"
+
+- Parameter rawValue: The raw value to use for the new instance.
+
+##### Gabriel.Method.init(stringLiteral:)
+
+```swift
+init(stringLiteral value: String)
+```
+
+Creates an instance initialized to the given string value.
+
+- Parameter value: The value of the new instance.
+
+##### Gabriel.Method.isIdempotent
+
+```swift
+var isIdempotent: Bool { get }
+```
+
+Safe to repeat: retried automatically.
+
+##### Gabriel.Method.patch
+
+```swift
+static let patch: Gabriel.Method
+```
+
+PATCH: change part.
+
+##### Gabriel.Method.post
+
+```swift
+static let post: Gabriel.Method
+```
+
+POST: create or act; not retried without an `Idempotency-Key`.
+
+##### Gabriel.Method.put
+
+```swift
+static let put: Gabriel.Method
+```
+
+PUT: replace.
+
+##### Gabriel.Method.rawValue
+
+```swift
+let rawValue: String
+```
+
+The corresponding value of the raw type.
+
+A new instance initialized with `rawValue` will be equivalent to this
+instance. For example:
+
+    enum PaperSize: String {
+        case A4, A5, Letter, Legal
+    }
+
+    let selectedSize = PaperSize.Letter
+    print(selectedSize.rawValue)
+    // Prints "Letter"
+
+    print(selectedSize == PaperSize(rawValue: selectedSize.rawValue)!)
+    // Prints "true"
+
+#### Gabriel.Metrics
+
+```swift
+struct Metrics
+```
+
+Where the time of a request went. Times are seconds since the start.
+
+##### Gabriel.Metrics.bytesReceived
+
+```swift
+var bytesReceived: UInt64
+```
+
+Response body bytes received, after decoding.
+
+##### Gabriel.Metrics.bytesSent
+
+```swift
+var bytesSent: UInt64
+```
+
+Request body bytes sent.
+
+##### Gabriel.Metrics.connect
+
+```swift
+var connect: TimeInterval
+```
+
+TCP connection established.
+
+##### Gabriel.Metrics.firstByte
+
+```swift
+var firstByte: TimeInterval
+```
+
+First response byte received.
+
+##### Gabriel.Metrics.nameLookup
+
+```swift
+var nameLookup: TimeInterval
+```
+
+DNS resolution done.
+
+##### Gabriel.Metrics.redirects
+
+```swift
+var redirects: Int
+```
+
+Redirects followed.
+
+##### Gabriel.Metrics.reusedConnection
+
+```swift
+var reusedConnection: Bool
+```
+
+Whether an open connection was reused instead of opening a new one.
+
+##### Gabriel.Metrics.tlsHandshake
+
+```swift
+var tlsHandshake: TimeInterval
+```
+
+TLS handshake done; 0 for plain HTTP.
+
+##### Gabriel.Metrics.total
+
+```swift
+var total: TimeInterval
+```
+
+Whole transfer finished.
+
+#### Gabriel.Query
+
+```swift
+struct Query
+```
+
+Query parameters in order. `["q": "anna", "page": 2, "ids": [1, 2], "skip": nil]`
+gives `q=anna&page=2&ids=1&ids=2`: arrays repeat the key, nil is dropped.
+
+##### Gabriel.Query.encoded
+
+```swift
+var encoded: String { get }
+```
+
+`application/x-www-form-urlencoded` form, also used for URL queries.
+
+##### Gabriel.Query.init(_:)
+
+```swift
+init(_ items: [(name: String, value: String)] = [])
+```
+
+Creates a query from pairs, for repeated keys in a set order.
+
+##### Gabriel.Query.init(dictionaryLiteral:)
+
+```swift
+init(dictionaryLiteral elements: (String, (any Sendable)?)...)
+```
+
+Creates an instance initialized with the given key-value pairs.
+
+##### Gabriel.Query.items
+
+```swift
+var items: [(name: String, value: String)]
+```
+
+Name and value pairs in order; a name may repeat.
+
+#### Gabriel.Request
+
+```swift
+struct Request
+```
+
+A request exactly as it goes on the wire.
+
+##### Gabriel.Request.body
+
+```swift
+var body: Data?
+```
+
+Request body; nil sends none.
+
+##### Gabriel.Request.headers
+
+```swift
+var headers: [Gabriel.Header]
+```
+
+Headers in the order they are sent.
+
+##### Gabriel.Request.init(method:url:body:)
+
+```swift
+init(method: Gabriel.Method = .get, url: URL, body: Data? = nil)
+```
+
+Creates a request with a 60 s timeout that follows up to 10 redirects.
+
+##### Gabriel.Request.maxRedirects
+
+```swift
+var maxRedirects: Int
+```
+
+0 returns redirects instead of following them.
+
+##### Gabriel.Request.method
+
+```swift
+var method: Gabriel.Method
+```
+
+HTTP method.
+
+##### Gabriel.Request.setValue(_:forHeader:)
+
+```swift
+mutating func setValue(_ value: String?, forHeader name: String)
+```
+
+Replaces every header with this name; nil removes it.
+
+##### Gabriel.Request.timeout
+
+```swift
+var timeout: TimeInterval
+```
+
+Whole transfer, seconds; 0 means no limit.
+
+##### Gabriel.Request.url
+
+```swift
+var url: URL
+```
+
+Absolute http or https URL, query included.
+
+##### Gabriel.Request.value(forHeader:)
+
+```swift
+func value(forHeader name: String) -> String?
+```
+
+Value of the last header with this name, ignoring case.
+
+#### Gabriel.Response
+
+```swift
+struct Response
+```
+
+Status, headers and body of a response, with its timing.
+
+##### Gabriel.Response.body
+
+```swift
+var body: Data
+```
+
+Decoded body: gzip and other encodings already removed.
+
+##### Gabriel.Response.decode(_:using:)
+
+```swift
+func decode<T>(_ type: T.Type = T.self, using decoder: JSONDecoder = .gabriel) throws -> T where T : Decodable
+```
+
+Decodes the body as JSON.
+
+##### Gabriel.Response.headers
+
+```swift
+var headers: [Gabriel.Header]
+```
+
+Headers of the final response, in the order received.
+
+##### Gabriel.Response.httpVersion
+
+```swift
+var httpVersion: Int
+```
+
+10, 11, 20 or 30.
+
+##### Gabriel.Response.init(status:headers:body:url:)
+
+```swift
+init(status: Int = 200, headers: [String : String] = [:], body: Data = Data(), url: URL? = nil)
+```
+
+A response made by hand, for stub transports.
+
+##### Gabriel.Response.isSuccess
+
+```swift
+var isSuccess: Bool { get }
+```
+
+Whether the status is in 200..<300.
+
+##### Gabriel.Response.link(rel:)
+
+```swift
+func link(rel: String) -> URL?
+```
+
+URL of a `Link` header entry: `link(rel: "next")` for pagination.
+
+##### Gabriel.Response.metrics
+
+```swift
+var metrics: Gabriel.Metrics
+```
+
+Timing and sizes of the transfer; zero for stubs.
+
+##### Gabriel.Response.status
+
+```swift
+var status: Int
+```
+
+Final status code, after redirects.
+
+##### Gabriel.Response.text
+
+```swift
+var text: String { get }
+```
+
+The body as UTF-8 text.
+
+##### Gabriel.Response.url
+
+```swift
+var url: URL?
+```
+
+Effective URL after redirects.
+
+##### Gabriel.Response.value(forHeader:)
+
+```swift
+func value(forHeader name: String) -> String?
+```
+
+Value of the first header with this name, ignoring case.
+
+##### Gabriel.Response.values(forHeader:)
+
+```swift
+func values(forHeader name: String) -> [String]
+```
+
+Values of every header with this name, ignoring case.
+
+#### Gabriel.Retry
+
+```swift
+struct Retry
+```
+
+When failed requests are repeated. Only idempotent methods, or requests
+with an `Idempotency-Key` header, are retried.
+
+##### Gabriel.Retry.baseDelay
+
+```swift
+var baseDelay: TimeInterval
+```
+
+Exponential backoff with full jitter: random(0, baseDelay * 2^attempt).
+
+##### Gabriel.Retry.init(limit:baseDelay:maxRetryAfter:)
+
+```swift
+init(limit: Int = 2, baseDelay: TimeInterval = 0.3, maxRetryAfter: TimeInterval = 60)
+```
+
+Creates a policy; the defaults are what a client starts with.
+
+##### Gabriel.Retry.limit
+
+```swift
+var limit: Int
+```
+
+Retries after the first attempt.
+
+##### Gabriel.Retry.maxRetryAfter
+
+```swift
+var maxRetryAfter: TimeInterval
+```
+
+A longer `Retry-After` is not waited for: the error is returned.
+
+##### Gabriel.Retry.none
+
+```swift
+static let none: Gabriel.Retry
+```
+
+Never retry.
+
+##### Gabriel.Retry.statuses
+
+```swift
+var statuses: Set<Int>
+```
+
+Statuses worth another try.
+
+#### Gabriel.Transport
+
+```swift
+typealias Transport = (Gabriel.Request) async throws -> Gabriel.Response
+```
+
+Sends a request somewhere; the default goes over the network.
+Replace it in tests: `$0.transport = { request in Gabriel.Response(body: json) }`.
+
+#### Gabriel.configuration
+
+```swift
+let configuration: Gabriel.Configuration
+```
+
+The settings this client was created with.
+
+#### Gabriel.data(for:)
+
+```swift
+func data(for request: Gabriel.Request) async throws -> Gabriel.Response
+```
+
+Low level: sends the request as is and collects the whole body. No base
+URL, auth, retries or status check; error statuses are returned.
+
+#### Gabriel.delete(_:query:headers:)
+
+```swift
+@discardableResult func delete(_ path: String, query: Gabriel.Query = [:], headers: [String : String] = [:]) async throws -> Gabriel.Response
+```
+
+DELETE; returns the response.
+
+#### Gabriel.delete(_:query:headers:)
+
+```swift
+func delete<T>(_ path: String, query: Gabriel.Query = [:], headers: [String : String] = [:]) async throws -> T where T : Decodable
+```
+
+DELETE; decodes the JSON response.
+
+#### Gabriel.download(_:query:headers:to:progress:)
+
+```swift
+@discardableResult func download(_ path: String, query: Gabriel.Query = [:], headers: [String : String] = [:], to file: URL, progress: ((Int64, Int64?) -> Void)? = nil) async throws -> Gabriel.Response
+```
+
+Saves the body to `file` (replacing it) and reports progress as bytes arrive.
+Not retried; goes over the network even when a stub transport is set.
+
+#### Gabriel.get(_:query:headers:)
+
+```swift
+@discardableResult func get(_ path: String, query: Gabriel.Query = [:], headers: [String : String] = [:]) async throws -> Gabriel.Response
+```
+
+GET; returns the response.
+
+#### Gabriel.get(_:query:headers:)
+
+```swift
+func get<T>(_ path: String, query: Gabriel.Query = [:], headers: [String : String] = [:]) async throws -> T where T : Decodable
+```
+
+GET; decodes the JSON response.
+
+#### Gabriel.init(baseURL:configure:)
+
+```swift
+convenience init(baseURL: URL? = nil, configure: (inout Gabriel.Configuration) -> Void = { _ in })
+```
+
+`Gabriel(baseURL: url) { $0.auth = .bearer(token: { token }) }`
+
+#### Gabriel.init(configuration:)
+
+```swift
+init(configuration: Gabriel.Configuration)
+```
+
+Creates a client from complete settings.
+
+#### Gabriel.patch(_:query:body:headers:)
+
+```swift
+@discardableResult func patch(_ path: String, query: Gabriel.Query = [:], body: Gabriel.Body? = nil, headers: [String : String] = [:]) async throws -> Gabriel.Response
+```
+
+PATCH; returns the response.
+
+#### Gabriel.patch(_:query:body:headers:)
+
+```swift
+func patch<T>(_ path: String, query: Gabriel.Query = [:], body: Gabriel.Body? = nil, headers: [String : String] = [:]) async throws -> T where T : Decodable
+```
+
+PATCH; decodes the JSON response.
+
+#### Gabriel.post(_:query:body:headers:)
+
+```swift
+@discardableResult func post(_ path: String, query: Gabriel.Query = [:], body: Gabriel.Body? = nil, headers: [String : String] = [:]) async throws -> Gabriel.Response
+```
+
+POST; returns the response.
+
+#### Gabriel.post(_:query:body:headers:)
+
+```swift
+func post<T>(_ path: String, query: Gabriel.Query = [:], body: Gabriel.Body? = nil, headers: [String : String] = [:]) async throws -> T where T : Decodable
+```
+
+POST; decodes the JSON response.
+
+#### Gabriel.put(_:query:body:headers:)
+
+```swift
+@discardableResult func put(_ path: String, query: Gabriel.Query = [:], body: Gabriel.Body? = nil, headers: [String : String] = [:]) async throws -> Gabriel.Response
+```
+
+PUT; returns the response.
+
+#### Gabriel.put(_:query:body:headers:)
+
+```swift
+func put<T>(_ path: String, query: Gabriel.Query = [:], body: Gabriel.Body? = nil, headers: [String : String] = [:]) async throws -> T where T : Decodable
+```
+
+PUT; decodes the JSON response.
+
+#### Gabriel.send(_:_:query:body:headers:)
+
+```swift
+@discardableResult func send(_ method: Gabriel.Method, _ path: String, query: Gabriel.Query = [:], body: Gabriel.Body? = nil, headers: [String : String] = [:]) async throws -> Gabriel.Response
+```
+
+Any method. Throws `Gabriel.Error` (kind `.http`) for statuses outside 200..<300.
+
+#### Gabriel.send(_:_:query:body:headers:)
+
+```swift
+func send<T>(_ method: Gabriel.Method, _ path: String, query: Gabriel.Query = [:], body: Gabriel.Body? = nil, headers: [String : String] = [:]) async throws -> T where T : Decodable
+```
+
+Any method, decoding the JSON response.
+
+#### Gabriel.stream(for:)
+
+```swift
+func stream(for request: Gabriel.Request) async throws -> (Gabriel.Response, AsyncThrowingStream<Data, any Error>)
+```
+
+Low level: returns once the response head arrives (with an empty body);
+the body follows as a stream. Leaving the stream early cancels the transfer.
+
+#### Gabriel.version
+
+```swift
+static var version: String { get }
+```
+
+"Gabriel/0.1.0 libcurl/x.y.z OpenSSL/x.y.z ..."
+
+#### JSONDecoder.gabriel
+
+```swift
+static var gabriel: JSONDecoder { get }
+```
+
+ISO 8601 dates with or without fractional seconds; keys as written.
+For snake_case APIs set `keyDecodingStrategy = .convertFromSnakeCase`.
+
+#### JSONEncoder.gabriel
+
+```swift
+static var gabriel: JSONEncoder { get }
+```
+
+ISO 8601 dates; keys as written.
+
+
+---
+
+# C API reference
+
+```c
+/*
+ * Gabriel — a small HTTP client in C on top of libcurl and OpenSSL.
+ *
+ * A client owns one network thread that drives every transfer with the
+ * libcurl multi interface. Requests can be started and cancelled from any
+ * thread. Callbacks of all requests run on that network thread, one at a
+ * time, in this order for each request:
+ *
+ *     on_response (once, at most)  ->  on_data (zero or more)  ->  on_complete (exactly once)
+ *
+ * Do not call gab_client_destroy from inside a callback.
+ *
+ * TLS: by default certificates are verified against the operating system's
+ * trust store (Apple SecTrust on iOS and macOS). Setting gab_config.ca_file
+ * replaces the system store with that PEM bundle.
+ *
+ * Comments starting with two stars are documentation: the reference is
+ * generated from them (scripts/docs.sh).
+ */
+#ifndef GABRIEL_H
+#define GABRIEL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** A client: one network thread and its connections. Create with gab_client_create. */
+typedef struct gab_client gab_client;
+
+/** Identifies a started request; 0 is never a valid task. */
+typedef uint64_t gab_task;
+
+/** Outcome of a request, passed to on_complete. */
+typedef enum gab_error {
+    GAB_OK = 0,                     /**< finished; the status may still be an HTTP error */
+    GAB_ERR_INVALID_ARGUMENT = 1,   /**< bad client, request or URL */
+    GAB_ERR_CANCELLED = 2,          /**< cancelled by gab_client_cancel or gab_client_destroy */
+    GAB_ERR_TIMEOUT = 3,            /**< connect or transfer timeout */
+    GAB_ERR_RESOLVE = 4,            /**< host name could not be resolved */
+    GAB_ERR_CONNECT = 5,            /**< connection refused or unreachable */
+    GAB_ERR_TLS = 6,                /**< handshake, certificate or pin failure */
+    GAB_ERR_TOO_MANY_REDIRECTS = 7, /**< more redirects than max_redirects */
+    GAB_ERR_SEND = 8,               /**< sending the request failed */
+    GAB_ERR_RECEIVE = 9,            /**< receiving the response failed */
+    GAB_ERR_PROTOCOL = 10,          /**< malformed or unsupported response */
+    GAB_ERR_INTERNAL = 11,          /**< anything else */
+} gab_error;
+
+/** One HTTP header line. */
+typedef struct gab_header {
+    const char *name;               /**< header name, case-insensitive */
+    const char *value;              /**< header value */
+} gab_header;
+
+/* ---- client ------------------------------------------------------------- */
+
+/** Client settings. Start from gab_config_default(). */
+typedef struct gab_config {
+    const char *user_agent;          /**< NULL: "Gabriel/<version>" */
+    const char *ca_file;             /**< PEM bundle replacing the system trust store, or NULL */
+    const char *pinned_public_key;   /**< "sha256//<base64>[;sha256//...]" or NULL */
+    double connect_timeout;          /**< seconds; 0: 15 */
+    uint32_t max_connections_per_host; /**< 0: 6 */
+} gab_config;
+
+/** Default settings: system trust store, 15 s connect timeout, 6 connections per host. */
+gab_config gab_config_default(void);
+
+/** Creates a client and starts its network thread. NULL config uses the
+ *  defaults. Strings in the config are copied. Returns NULL on failure. */
+gab_client *gab_client_create(const gab_config *config);
+
+/** Cancels unfinished requests (their on_complete runs with GAB_ERR_CANCELLED
+ *  before this returns), stops the network thread and frees the client. */
+void gab_client_destroy(gab_client *client);
+
+/* ---- requests ----------------------------------------------------------- */
+
+/** A request. Start from gab_request_make(); everything is copied on start. */
+typedef struct gab_request {
+    const char *method;              /**< "GET", "POST", ...; NULL: "GET" */
+    const char *url;                 /**< http:// or https:// */
+    const gab_header *headers;       /**< request headers, or NULL */
+    size_t header_count;             /**< number of headers */
+    const void *body;                /**< request body or NULL; copied when the request starts */
+    size_t body_length;              /**< body size in bytes */
+    double timeout;                  /**< whole transfer, seconds; 0: no limit */
+    uint32_t max_redirects;          /**< 0: redirects are returned, not followed */
+} gab_request;
+
+/** A request with no body, a 60 s timeout and up to 10 redirects. */
+gab_request gab_request_make(const char *method, const char *url);
+
+/** Response head, passed to on_response. Pointers are valid only during the call. */
+typedef struct gab_response {
+    int status;                      /**< final status after redirects */
+    int http_version;                /**< 10, 11, 20 or 30 */
+    const char *url;                 /**< effective URL after redirects */
+    const gab_header *headers;       /**< of the final response, in order received */
+    size_t header_count;             /**< number of headers */
+} gab_response;
+
+/** Timing and sizes of a transfer. Times are seconds since the start. */
+typedef struct gab_metrics {
+    double name_lookup;              /**< DNS resolution done */
+    double connect;                  /**< TCP connection established */
+    double tls_handshake;            /**< TLS handshake done; 0 for plain HTTP */
+    double first_byte;               /**< first response byte received */
+    double total;                    /**< whole transfer finished */
+    uint64_t bytes_sent;             /**< request body bytes */
+    uint64_t bytes_received;         /**< response body bytes, after decoding */
+    uint32_t redirects;              /**< redirects followed */
+    bool reused_connection;          /**< an open connection was reused */
+} gab_metrics;
+
+/** Callbacks of one request. They run on the network thread, one at a time. */
+typedef struct gab_callbacks {
+    void *context;                   /**< passed to every callback */
+    /** Final response head; pointers are valid only during the call. */
+    void (*on_response)(void *context, const gab_response *response);
+    /** A piece of the decoded body. */
+    void (*on_data)(void *context, const void *data, size_t length);
+    /** Always called exactly once, last. message is a readable detail or "". */
+    void (*on_complete)(void *context, gab_error error, const char *message, const gab_metrics *metrics);
+} gab_callbacks;
+
+/** Starts a request. Returns 0 without calling any callback when the client,
+ *  request or URL is invalid. Request data is copied before returning. */
+gab_task gab_client_start(gab_client *client, const gab_request *request, const gab_callbacks *callbacks);
+
+/** Cancels a running request; its on_complete follows with GAB_ERR_CANCELLED.
+ *  Returns false when the task is unknown or already finished. */
+bool gab_client_cancel(gab_client *client, gab_task task);
+
+/* ---- misc --------------------------------------------------------------- */
+
+/** Short name of an error, such as "timeout". */
+const char *gab_error_name(gab_error error);
+
+/** "Gabriel/0.1.0 libcurl/x.y.z OpenSSL/x.y.z ..." */
+const char *gab_version(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GABRIEL_H */
+```

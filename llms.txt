@@ -1,0 +1,32 @@
+# Gabriel
+
+> HTTP client for iOS 17+ and macOS 14+: Swift async/await API (module `GabrielNet`, type `Gabriel`) over a C core built on libcurl and OpenSSL. One client per API, typed JSON with `Codable`, retries, bearer token refresh, downloads, stubs for tests.
+
+Things agents get wrong:
+
+- The module is `GabrielNet`: write `import GabrielNet`, not `import Gabriel`. The type is `Gabriel`.
+- The SwiftPM product is `GabrielNet`: `.product(name: "GabrielNet", package: "Gabriel")`.
+- curl and OpenSSL are built from source by `scripts/build-deps.sh` into `Artifacts/`; until they are built the package does not compile. Add it as a local package (`.package(path: "../Gabriel")`) after building.
+- Errors are `Gabriel.Error` (`kind`, `status`, `response`, `decode(_:)`); a non-2xx status throws.
+- Paths are relative to `baseURL`: `api.get("users/42")`, no leading slash needed.
+- Tests: set `$0.transport` to a closure returning `Gabriel.Response`; no network, no URLProtocol.
+
+## Guides
+
+- [Getting Started](https://sjapi.github.io/Gabriel/llms/GettingStarted.md): Add the package, create a client and make your first requests.
+- [Errors and Retries](https://sjapi.github.io/Gabriel/llms/ErrorsAndRetries.md): One error type, and retries that are safe by default.
+- [Authentication](https://sjapi.github.io/Gabriel/llms/SigningIn.md): Bearer tokens with refresh, basic auth and API keys.
+- [Downloads](https://sjapi.github.io/Gabriel/llms/Downloads.md): Save large responses straight to a file.
+- [Testing](https://sjapi.github.io/Gabriel/llms/Testing.md): Test code that uses Gabriel without a network.
+- [Apple Platform Limits](https://sjapi.github.io/Gabriel/llms/AppleLimits.md): What Gabriel does not get from the system, and what to do about it.
+- [The C API](https://sjapi.github.io/Gabriel/llms/CAPI.md): Use Gabriel from C, or from any language that can call C.
+
+## Reference
+
+- [Everything in one file](https://sjapi.github.io/Gabriel/llms-full.txt): all guides, the full Swift API with doc comments, and the C header
+- [C header](https://github.com/sjapi/Gabriel/blob/main/Sources/CGabriel/include/gabriel.h): the C API, documented inline
+
+## Optional
+
+- [Contributing with an agent](https://github.com/sjapi/Gabriel/blob/main/AGENTS.md): build, test and repository rules
+- [HTML documentation](https://sjapi.github.io/Gabriel/documentation/gabrielnet/): the same content for people
