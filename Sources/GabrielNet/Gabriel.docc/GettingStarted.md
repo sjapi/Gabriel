@@ -4,12 +4,12 @@ Add the package, create a client and make your first requests.
 
 ## Add the package
 
-Gabriel links curl and OpenSSL built from source. Build them once:
+Gabriel links curl, OpenSSL and nghttp2 built from source. Build them once:
 
 ```sh
 git clone https://github.com/sjapi/Gabriel.git
 cd Gabriel
-git submodule update --init --depth 1 Vendor/curl Vendor/openssl
+git submodule update --init --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
 brew install cmake
 scripts/build-deps.sh
 ```
