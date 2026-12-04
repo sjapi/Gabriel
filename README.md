@@ -63,10 +63,55 @@ git add Vendor deps.lock && git commit
 ## Usage
 
 ```swift
-let client = HTTPClient()
-let result = try await client.data(for: HTTPRequest(url: URL(string: "https://example.com")!))
-print(result.response.status, result.body.count, result.metrics.total)
+let api = HTTPClient(baseURL: URL(string: "https://api.example.com/v1")!) {
+    $0.auth = .bearer(token: { await store.token }, refresh: { try await store.refresh() })
+    $0.decoder.keyDecodingStrategy = .convertFromSnakeCase   // if the API uses snake_case
+}
+
+let user: User = try await api.get("users/42")
+let found: [User] = try await api.get("users", query: ["q": "anna", "page": 2])
+let made: User = try await api.post("users", body: .json(NewUser(name: "Anna")))
+try await api.delete("users/42")
+
+let page = try await api.get("feed")              // HTTPResult: status, headers, text, decode(_:)
+let next = page.link(rel: "next")                 // pagination through the Link header
+try await api.download("files/big.zip", to: file) { received, total in }
 ```
+
+What happens on every call:
+
+- **Errors.** A status outside 200..<300 throws `HTTPError` with the response.
+  `try error.decode(APIError.self)` reads the server's error body.
+- **Retries.** GET, HEAD, PUT and DELETE (and POST with an `Idempotency-Key`
+  header) are repeated up to 2 times on 408, 429, 500, 502, 503, 504 and on
+  connection failures, with exponential backoff and jitter. `Retry-After` is
+  honoured up to 60 s. Change with `$0.retry = RetryPolicy(...)` or `.none`.
+- **Auth.** `.bearer(token:refresh:)`, `.basic(user:password:)` or
+  `.header(name:value:)`. After a 401 the token is refreshed once for all
+  waiting requests, then each request is repeated once.
+- **Bodies.** `.json(value)`, `.form(["a": "1"])`, `.multipart([...])` and
+  `.data(bytes, contentType:)` set their own Content-Type.
+- **Headers.** `Accept-Language` from the user's languages, `Accept-Encoding`
+  for gzip, `Accept: application/json` for typed calls, then
+  `$0.headers`, then per-call `headers:`.
+- **JSON.** ISO 8601 dates, with or without fractional seconds.
+
+Hooks and tests:
+
+```swift
+let api = HTTPClient(baseURL: url) {
+    $0.onRequest = { request in request.setValue(sign(request), forHeader: "X-Signature") }
+    $0.onResponse = { request, result in print(request.method, request.url, result.status) }
+}
+
+// no network in unit tests
+let stub = HTTPClient(baseURL: url) {
+    $0.transport = { request in HTTPResult(status: 200, body: Data(#"{"id":1}"#.utf8)) }
+}
+```
+
+Low level, for full control: `client.data(for: HTTPRequest(...))` and
+`client.stream(for:)`, or the C API:
 
 ```c
 cn_client *client = cn_client_create(NULL);
@@ -74,6 +119,15 @@ cn_request request = cn_request_make("GET", "https://example.com");
 cn_callbacks callbacks = {.context = ctx, .on_data = on_data, .on_complete = on_complete};
 cn_task task = cn_client_start(client, &request, &callbacks);
 ```
+
+## Performance
+
+- One network thread per client drives every transfer through the libcurl
+  multi interface: connections, DNS answers and TLS sessions are reused
+  across requests (tested: a new connection resumes the TLS session).
+- Responses are decompressed by libcurl; the body buffer is allocated once
+  from `Content-Length`.
+- Up to 6 connections per host in parallel (`maxConnectionsPerHost`).
 
 ## Tests
 
