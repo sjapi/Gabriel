@@ -12,7 +12,7 @@ public struct HTTPHeader: Sendable, Equatable {
 }
 
 public struct HTTPRequest: Sendable {
-    public var method: String
+    public var method: HTTPMethod
     public var url: URL
     public var headers: [HTTPHeader] = []
     public var body: Data?
@@ -21,7 +21,7 @@ public struct HTTPRequest: Sendable {
     /// 0 returns redirects instead of following them.
     public var maxRedirects: Int = 10
 
-    public init(method: String = "GET", url: URL, body: Data? = nil) {
+    public init(method: HTTPMethod = .get, url: URL, body: Data? = nil) {
         self.method = method
         self.url = url
         self.body = body
@@ -70,6 +70,11 @@ public struct NetworkError: Error, Sendable, Equatable {
 
     public var code: Code
     public var message: String
+
+    public init(code: Code, message: String) {
+        self.code = code
+        self.message = message
+    }
 }
 
 /// An HTTP client backed by CMobNet (libcurl + OpenSSL). Thread safe.
@@ -83,6 +88,23 @@ public final class HTTPClient: @unchecked Sendable {
         public var connectTimeout: TimeInterval = 15
         public var maxConnectionsPerHost = 6
 
+        /// Prefix for relative paths: "https://api.example.com/v1".
+        public var baseURL: URL?
+        /// Sent with every request; per-call headers win.
+        public var headers: [String: String] = [:]
+        public var auth: Auth?
+        public var retry = RetryPolicy()
+        /// Whole request, seconds; 0 means no limit.
+        public var timeout: TimeInterval = 60
+        public var decoder: JSONDecoder = .cmob
+        public var encoder: JSONEncoder = .cmob
+        /// Last chance to change a request, after auth: signing, logging.
+        public var onRequest: (@Sendable (inout HTTPRequest) async throws -> Void)?
+        /// Sees every response, including ones that will be retried.
+        public var onResponse: (@Sendable (HTTPRequest, HTTPResult) -> Void)?
+        /// nil sends over the network; set a closure to stub responses in tests.
+        public var transport: Transport?
+
         public init(userAgent: String? = nil, caFile: String? = nil, pinnedPublicKey: String? = nil) {
             self.userAgent = userAgent
             self.caFile = caFile
@@ -91,10 +113,22 @@ public final class HTTPClient: @unchecked Sendable {
     }
 
     private let raw: OpaquePointer
+    public let configuration: Configuration
+    let refreshes = SingleFlight()
+    let acceptLanguage = preferredLanguagesHeader()
 
     public static var version: String { String(cString: cn_version()) }
 
+    /// `HTTPClient(baseURL: url) { $0.auth = ...; $0.headers["X-App"] = "1.0" }`
+    public convenience init(baseURL: URL? = nil, configure: (inout Configuration) -> Void = { _ in }) {
+        var configuration = Configuration()
+        configuration.baseURL = baseURL
+        configure(&configuration)
+        self.init(configuration: configuration)
+    }
+
     public init(configuration: Configuration = Configuration()) {
+        self.configuration = configuration
         var config = cn_config_default()
         config.connect_timeout = configuration.connectTimeout
         config.max_connections_per_host = UInt32(max(1, configuration.maxConnectionsPerHost))
@@ -172,7 +206,7 @@ private final class Call: @unchecked Sendable {
         defer { (names + values).forEach { free($0) } }
         var headers = zip(names, values).map { cn_header(name: $0, value: $1) }
 
-        let id: cn_task = request.method.withCString { method in
+        let id: cn_task = request.method.rawValue.withCString { method in
             request.url.absoluteString.withCString { url in
                 headers.withUnsafeMutableBufferPointer { h in
                     var r = cn_request_make(method, url)
@@ -212,6 +246,9 @@ private final class Call: @unchecked Sendable {
     fileprivate func didReceive(_ r: HTTPResponse) {
         let pending = lock.withLock {
             response = r
+            if streaming == nil, let length = r.value(forHeader: "Content-Length").flatMap(Int.init) {
+                body.reserveCapacity(min(length, 64 << 20))   // one allocation for the whole body
+            }
             defer { responseContinuation = nil }
             return responseContinuation
         }
