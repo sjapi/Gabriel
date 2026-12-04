@@ -15,9 +15,9 @@ unless a CA file is configured. Certificate pinning is supported.
 ## Setup
 
 ```sh
-git submodule update --init --depth 1 Packages/CMobNet/Vendor/curl Packages/CMobNet/Vendor/openssl
+git submodule update --init --depth 1 Vendor/curl Vendor/openssl
 brew install cmake
-Packages/CMobNet/scripts/build-deps.sh      # writes Artifacts/*.xcframework
+scripts/build-deps.sh      # writes Artifacts/*.xcframework
 ```
 
 ## Updating curl and OpenSSL

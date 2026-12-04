@@ -1,2 +1,4 @@
 Artifacts/
 .build-deps/
+.build/
+.swiftpm/
