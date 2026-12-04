@@ -1,0 +1,8 @@
+[submodule "Vendor/curl"]
+	path = Vendor/curl
+	url = https://github.com/curl/curl.git
+	shallow = true
+[submodule "Vendor/openssl"]
+	path = Vendor/openssl
+	url = https://github.com/openssl/openssl.git
+	shallow = true
