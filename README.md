@@ -22,6 +22,16 @@ https://sjapi.github.io/Gabriel/: guides (getting started, authentication,
 errors and retries, testing, downloads, Apple platform limits, C API) and the
 full Swift and C reference. Build it locally with `scripts/docs.sh --serve`.
 
+### For AI agents
+
+- Using Gabriel in an app: point the agent at
+  [llms.txt](https://sjapi.github.io/Gabriel/llms.txt) (index) or
+  [llms-full.txt](https://sjapi.github.io/Gabriel/llms-full.txt) (all guides,
+  the whole Swift API and the C header in one Markdown file). Remind it that
+  the module is `GabrielNet`: `import GabrielNet`.
+- Working on Gabriel itself: agents read [AGENTS.md](AGENTS.md) (Claude Code
+  through the `CLAUDE.md` link): how to build, test and document changes.
+
 ## Why
 
 URLSession is closed source and works only on Apple platforms. Gabriel is

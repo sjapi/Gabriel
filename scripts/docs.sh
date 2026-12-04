@@ -2,6 +2,7 @@
 # Builds the documentation with the toolchain's own docc, no plugin needed:
 # symbol graphs from SwiftPM (Swift API) and clang -extract-api (C API), then
 # docc convert. Any warning (broken link, unknown symbol) fails the build.
+# Also writes llms.txt and llms-full.txt for AI agents (scripts/llms.py).
 #
 #   scripts/docs.sh             writes .build/docs; open it with scripts/docs.sh --serve
 #   scripts/docs.sh --serve     builds, then serves http://localhost:8000/Gabriel/
@@ -38,6 +39,9 @@ EOF
     --output-dir "$OUT" --transform-for-static-hosting --hosting-base-path "$BASE" \
     --source-service github --source-service-base-url https://github.com/sjapi/Gabriel/blob/main \
     --checkout-path "$ROOT" --warnings-as-errors
+# the same content as plain Markdown for AI agents: llms.txt, llms-full.txt, llms/*.md
+python3 -I "$ROOT/scripts/llms.py" Sources/GabrielNet/Gabriel.docc "$GRAPHS" \
+    "$ROOT/Sources/CGabriel/include/gabriel.h" "$OUT" "https://sjapi.github.io/$BASE"
 # the site root has no page of its own: send visitors to the module page
 printf '<!DOCTYPE html><meta http-equiv="refresh" content="0; url=/%s/documentation/gabrielnet/">\n' "$BASE" > "$OUT/index.html"
 echo "==> $OUT"
