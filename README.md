@@ -1,5 +1,7 @@
 # Gabriel
 
+![Gabriel](.github/social-preview.jpg)
+
 **Networking for iOS and macOS.** Named after the archangel who carried messages.
 
 A small, fully open-source HTTP client: a C API on top of
@@ -149,3 +151,8 @@ timeouts, cancellation and lifetimes, concurrency and connection reuse, TLS.
 ## License
 
 MIT, see [LICENSE](LICENSE). curl and OpenSSL keep their own licenses (Vendor/curl/COPYING, Vendor/openssl/LICENSE.txt).
+
+Banner: mosaic ceiling of the Mausoleum of Galla Placidia, Ravenna, 5th century;
+photo by Petar Milošević, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/),
+via [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Mausoleum_of_Galla_Placidia_ceiling_mosaics.jpg);
+cropped, darkened on the left and titled; the banner is CC BY-SA 4.0 as well.
