@@ -12,6 +12,36 @@ CCurl, COpenSSL     xcframeworks built from Vendor/curl and Vendor/openssl
 TLS certificates are verified with the system trust store (Apple SecTrust)
 unless a CA file is configured. Certificate pinning is supported.
 
+## Why
+
+URLSession is closed source and works only on Apple platforms. CMobNet is
+transparent instead: the whole HTTP and TLS stack is open source, pinned in
+`deps.lock` and built from source. The C API stays the same on any platform
+and can be called from any language. It reports timing for every phase of a
+request (DNS, connect, TLS, first byte, total) and supports public-key pinning.
+
+## Limitations on Apple platforms
+
+CMobNet talks to the network through BSD sockets, not through Apple's
+networking stack, so it gets none of the system's networking policy:
+
+- **Background.** iOS suspends an app soon after it leaves the foreground, and
+  then its sockets stop. There are no background transfers like URLSession's
+  background sessions, which a system daemon runs. Wrap work that must finish
+  in `beginBackgroundTask` (about 30 seconds).
+- **Cellular and VPN On Demand.** BSD sockets do not turn on the cellular radio
+  or start a VPN On Demand connection by themselves.
+- **Proxies.** The system proxy and PAC settings are not read.
+- **Low Data Mode.** Constrained and expensive networks are not taken into
+  account (URLSession's `allowsConstrainedNetworkAccess` has no counterpart).
+- **App Transport Security** does not apply. TLS is checked by CMobNet itself:
+  the system trust store through SecTrust, or a CA file, plus optional pinning.
+- **HTTP/2** is not built in yet (`USE_NGHTTP2=OFF`): requests use HTTP/1.1.
+- **App size.** curl and OpenSSL are linked statically. The static archives are
+  about 11 MB before linking; check the size of your release build.
+- **Export compliance.** The App Store asks about encryption. Standard HTTPS
+  usually qualifies for the exemption.
+
 ## Setup
 
 ```sh
