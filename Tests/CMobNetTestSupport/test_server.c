@@ -26,6 +26,7 @@ struct ts_server {
     atomic_bool stopping;
     atomic_uint accepted;
     atomic_uint resumed;
+    atomic_uint hits[64];          /* per key, for /flaky and /retry-after */
     pthread_mutex_t lock;
     pthread_cond_t idle;
     int fds[MAX_CONNS];
@@ -147,6 +148,35 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
         char out[256];
         snprintf(out, sizeof out, "%s %s", method, path);
         return respond_text(c, 200, out, head);
+    }
+    if (!strncmp(path, "/target", 7)) return respond_text(c, 200, path, head);
+    char token[128];
+    if (sscanf(path, "/auth/%127s", token) == 1) {
+        size_t al = 0;
+        const char *auth = header_value(headers, "Authorization", &al);
+        char want[160];
+        snprintf(want, sizeof want, "Bearer %s", token);
+        if (auth && al == strlen(want) && !strncmp(auth, want, al)) return respond_text(c, 200, "ok", head);
+        return respond(c, 401, "WWW-Authenticate: Bearer\r\n", "unauthorized", 12, head, false);
+    }
+    int key = 0;
+    if (sscanf(path, "/flaky/%d/%d", &key, &arg) == 2 && key >= 0 && key < 64) {
+        unsigned n = atomic_fetch_add(&c->server->hits[key], 1) + 1;
+        char out[32];
+        snprintf(out, sizeof out, "attempt %u", n);
+        return respond_text(c, n <= (unsigned)arg ? 503 : 200, out, head);
+    }
+    if (sscanf(path, "/retry-after/%d/%d", &key, &arg) == 2 && key >= 0 && key < 64) {
+        if (atomic_fetch_add(&c->server->hits[key], 1) == 0) {
+            char extra[64];
+            snprintf(extra, sizeof extra, "Retry-After: %d\r\n", arg);
+            return respond(c, 429, extra, "slow down", 9, head, false);
+        }
+        return respond_text(c, 200, "ok", head);
+    }
+    if (!strcmp(path, "/json")) {
+        const char *j = "{\"id\":42,\"full_name\":\"Anna\",\"created_at\":\"2026-12-05T10:00:00Z\"}";
+        return respond(c, 200, "Content-Type: application/json\r\n", j, strlen(j), head, false);
     }
     if (!strcmp(path, "/method")) return respond_text(c, 200, method, head);
     if (!strcmp(path, "/echo")) {

@@ -14,6 +14,11 @@
  *   /stream/<n>        chunked: n chunks "chunk-<i>\n", 30 ms apart
  *   /gzip              gzip-encoded "hello gzip " x 100
  *   /close             "ok" with Connection: close
+ *   /target?...        body is the request target (path and query)
+ *   /auth/<token>      200 with "Authorization: Bearer <token>", otherwise 401
+ *   /flaky/<key>/<n>   503 for the first n requests with that key (0-63), then 200 "attempt <i>"
+ *   /retry-after/<key>/<s>  first request 429 with Retry-After: <s>, then 200
+ *   /json              {"id":42,"full_name":"Anna","created_at":"2026-12-05T10:00:00Z"}
  */
 #ifndef CMOBNET_TEST_SERVER_H
 #define CMOBNET_TEST_SERVER_H
