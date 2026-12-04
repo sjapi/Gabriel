@@ -51,3 +51,7 @@ Tests run against an in-process HTTP/HTTPS server (`Tests/CMobNetTestSupport`)
 with a test CA in `Tests/CMobNetTests/Fixtures`, grouped like Alamofire's and
 AsyncHTTPClient's suites: requests, responses, redirects, streaming, errors and
 timeouts, cancellation and lifetimes, concurrency and connection reuse, TLS.
+
+## License
+
+MIT, see [LICENSE](LICENSE). curl and OpenSSL keep their own licenses (Vendor/curl/COPYING, Vendor/openssl/LICENSE.txt).
