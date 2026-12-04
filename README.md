@@ -151,6 +151,8 @@ gab_task task = gab_client_start(client, &request, &callbacks);
   from `Content-Length`.
 - Up to 6 connections per host in parallel (`maxConnectionsPerHost`).
 
+Measured against URLSession on a phone and in the simulator: [Benchmarks](Benchmarks/README.md).
+
 ## Tests
 
 Tests run against an in-process HTTP/HTTPS server (`Tests/GabrielTestSupport`)
