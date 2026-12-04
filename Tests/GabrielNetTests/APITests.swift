@@ -1,4 +1,4 @@
-import CMobNetKit
+import GabrielNet
 import Foundation
 import Testing
 
@@ -138,7 +138,7 @@ final class Recorder: @unchecked Sendable {
 
     @Test func downloadWritesTheFileAndReportsProgress() async throws {
         let api = HTTPClient(baseURL: server.url("/"))
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("cmob-\(UUID().uuidString).bin")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("gabriel-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: file) }
         let last = Recorder()
         let response = try await api.download("bytes/300000", to: file) { received, total in
@@ -151,7 +151,7 @@ final class Recorder: @unchecked Sendable {
 
     @Test func failedDownloadThrowsAndLeavesNoFile() async throws {
         let api = HTTPClient(baseURL: server.url("/"))
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("cmob-\(UUID().uuidString).bin")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("gabriel-\(UUID().uuidString).bin")
         await #expect(throws: HTTPError.self) { try await api.download("status/500", to: file) }
         #expect(!FileManager.default.fileExists(atPath: file.path))
     }

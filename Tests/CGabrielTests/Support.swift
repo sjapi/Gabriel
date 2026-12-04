@@ -1,5 +1,5 @@
-import CMobNet
-import CMobNetTestSupport
+import CGabriel
+import GabrielTestSupport
 import Foundation
 import Testing
 
@@ -41,17 +41,17 @@ enum Resources {
     }
 }
 
-/// Owns a cn_client for one test.
+/// Owns a gab_client for one test.
 final class Client {
     let raw: OpaquePointer
     /// Callback contexts are unretained, so the client keeps them alive until it is destroyed.
     private var started: [Recorder] = []
     private let startedLock = NSLock()
 
-    init(_ configure: (inout cn_config) -> Void = { _ in }) {
-        var config = cn_config_default()
+    init(_ configure: (inout gab_config) -> Void = { _ in }) {
+        var config = gab_config_default()
         configure(&config)
-        raw = cn_client_create(&config)
+        raw = gab_client_create(&config)
     }
 
     /// Variant that keeps C strings alive while the config is used.
@@ -64,7 +64,7 @@ final class Client {
         }
     }
 
-    deinit { cn_client_destroy(raw) }   // completes every started request before returning
+    deinit { gab_client_destroy(raw) }   // completes every started request before returning
 
     /// Starts a request and returns its recorder; strings are copied by the client.
     @discardableResult
@@ -72,23 +72,23 @@ final class Client {
                timeout: Double = 10, maxRedirects: UInt32 = 10, recorder: Recorder = Recorder()) -> Recorder {
         let names = headers.map { strdup($0.0)! }, values = headers.map { strdup($0.1)! }
         defer { (names + values).forEach { free($0) } }
-        var cHeaders = zip(names, values).map { cn_header(name: $0, value: $1) }
+        var cHeaders = zip(names, values).map { gab_header(name: $0, value: $1) }
         var callbacks = recorder.callbacks
-        // C strings must outlive cn_client_start, which copies them
-        let start: () -> cn_task = {
+        // C strings must outlive gab_client_start, which copies them
+        let start: () -> gab_task = {
             method.withCString { cMethod in
                 url.withCString { cURL in
                     cHeaders.withUnsafeMutableBufferPointer { h in
-                        var request = cn_request_make(cMethod, cURL)
+                        var request = gab_request_make(cMethod, cURL)
                         request.timeout = timeout
                         request.max_redirects = maxRedirects
                         request.headers = UnsafePointer(h.baseAddress)
                         request.header_count = h.count
-                        guard let body else { return cn_client_start(self.raw, &request, &callbacks) }
+                        guard let body else { return gab_client_start(self.raw, &request, &callbacks) }
                         return body.withUnsafeBytes { b in
                             request.body = b.baseAddress ?? UnsafeRawPointer(bitPattern: 1)
                             request.body_length = b.count
-                            return cn_client_start(self.raw, &request, &callbacks)
+                            return gab_client_start(self.raw, &request, &callbacks)
                         }
                     }
                 }
@@ -117,7 +117,7 @@ final class Recorder: @unchecked Sendable {
 
     init(monitor: OverlapMonitor? = nil) { self.monitor = monitor }
 
-    var task: cn_task = 0
+    var task: gab_task = 0
     private(set) var events: [String] = []
     private(set) var status = 0
     private(set) var httpVersion = 0
@@ -125,9 +125,9 @@ final class Recorder: @unchecked Sendable {
     private(set) var headers: [(String, String)] = []
     private(set) var body = Data()
     private(set) var chunks = 0
-    private(set) var error: cn_error?
+    private(set) var error: gab_error?
     private(set) var message = ""
-    private(set) var metrics = cn_metrics()
+    private(set) var metrics = gab_metrics()
     private(set) var completions = 0
 
     var text: String { String(decoding: body, as: UTF8.self) }
@@ -141,8 +141,8 @@ final class Recorder: @unchecked Sendable {
     private func enter() { monitor?.enter() }
     private func leave() { monitor?.leave() }
 
-    var callbacks: cn_callbacks {
-        cn_callbacks(
+    var callbacks: gab_callbacks {
+        gab_callbacks(
             context: Unmanaged.passUnretained(self).toOpaque(),
             on_response: { ctx, response in
                 let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
@@ -189,7 +189,7 @@ final class Recorder: @unchecked Sendable {
 /// The byte pattern served by /bytes/<n>.
 func pattern(_ n: Int) -> Data { Data((0..<n).map { UInt8(($0 * 31) % 251) }) }
 
-let liveTestsEnabled = ProcessInfo.processInfo.environment["CMOBNET_OFFLINE"] == nil
+let liveTestsEnabled = ProcessInfo.processInfo.environment["GABRIEL_OFFLINE"] == nil
 
 /// Counts callbacks that run while another callback of the same client is running.
 final class OverlapMonitor: @unchecked Sendable {

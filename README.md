@@ -1,11 +1,11 @@
-# CMobNet
+# Gabriel
 
 A small, fully open-source HTTP client for iOS and macOS: a C API on top of
 libcurl and OpenSSL built from source, plus a thin Swift async/await layer.
 
 ```
-CMobNetKit (Swift)   HTTPClient.data(for:) / stream(for:)
-CMobNet (C)          cmobnet.h — one network thread, libcurl multi interface
+GabrielNet (Swift)   HTTPClient.data(for:) / stream(for:)
+Gabriel (C)          gabriel.h — one network thread, libcurl multi interface
 CCurl, COpenSSL     xcframeworks built from Vendor/curl and Vendor/openssl
 ```
 
@@ -14,7 +14,7 @@ unless a CA file is configured. Certificate pinning is supported.
 
 ## Why
 
-URLSession is closed source and works only on Apple platforms. CMobNet is
+URLSession is closed source and works only on Apple platforms. Gabriel is
 transparent instead: the whole HTTP and TLS stack is open source, pinned in
 `deps.lock` and built from source. The C API stays the same on any platform
 and can be called from any language. It reports timing for every phase of a
@@ -22,7 +22,7 @@ request (DNS, connect, TLS, first byte, total) and supports public-key pinning.
 
 ## Limitations on Apple platforms
 
-CMobNet talks to the network through BSD sockets, not through Apple's
+Gabriel talks to the network through BSD sockets, not through Apple's
 networking stack, so it gets none of the system's networking policy:
 
 - **Background.** iOS suspends an app soon after it leaves the foreground, and
@@ -34,7 +34,7 @@ networking stack, so it gets none of the system's networking policy:
 - **Proxies.** The system proxy and PAC settings are not read.
 - **Low Data Mode.** Constrained and expensive networks are not taken into
   account (URLSession's `allowsConstrainedNetworkAccess` has no counterpart).
-- **App Transport Security** does not apply. TLS is checked by CMobNet itself:
+- **App Transport Security** does not apply. TLS is checked by Gabriel itself:
   the system trust store through SecTrust, or a CA file, plus optional pinning.
 - **HTTP/2** is not built in yet (`USE_NGHTTP2=OFF`): requests use HTTP/1.1.
 - **App size.** curl and OpenSSL are linked statically. The static archives are
@@ -55,8 +55,8 @@ scripts/build-deps.sh      # writes Artifacts/*.xcframework
 ```sh
 scripts/update-deps.sh     # pins both submodules to the latest GitHub release tags, writes deps.lock
 scripts/build-deps.sh      # rebuilds the xcframeworks
-swift test                 # host tests (set CMOBNET_OFFLINE=1 to skip the live TLS test)
-xcodebuild test -scheme CMobNet-Package -destination 'platform=iOS Simulator,name=iPhone 17'
+swift test                 # host tests (set GABRIEL_OFFLINE=1 to skip the live TLS test)
+xcodebuild test -scheme Gabriel-Package -destination 'platform=iOS Simulator,name=iPhone 17'
 git add Vendor deps.lock && git commit
 ```
 
@@ -114,10 +114,10 @@ Low level, for full control: `client.data(for: HTTPRequest(...))` and
 `client.stream(for:)`, or the C API:
 
 ```c
-cn_client *client = cn_client_create(NULL);
-cn_request request = cn_request_make("GET", "https://example.com");
-cn_callbacks callbacks = {.context = ctx, .on_data = on_data, .on_complete = on_complete};
-cn_task task = cn_client_start(client, &request, &callbacks);
+gab_client *client = gab_client_create(NULL);
+gab_request request = gab_request_make("GET", "https://example.com");
+gab_callbacks callbacks = {.context = ctx, .on_data = on_data, .on_complete = on_complete};
+gab_task task = gab_client_start(client, &request, &callbacks);
 ```
 
 ## Performance
@@ -131,8 +131,8 @@ cn_task task = cn_client_start(client, &request, &callbacks);
 
 ## Tests
 
-Tests run against an in-process HTTP/HTTPS server (`Tests/CMobNetTestSupport`)
-with a test CA in `Tests/CMobNetTests/Fixtures`, grouped like Alamofire's and
+Tests run against an in-process HTTP/HTTPS server (`Tests/GabrielTestSupport`)
+with a test CA in `Tests/CGabrielTests/Fixtures`, grouped like Alamofire's and
 AsyncHTTPClient's suites: requests, responses, redirects, streaming, errors and
 timeouts, cancellation and lifetimes, concurrency and connection reuse, TLS.
 

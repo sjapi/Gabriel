@@ -1,4 +1,4 @@
-import CMobNet
+import CGabriel
 import Foundation
 import Testing
 
@@ -8,7 +8,7 @@ import Testing
 
     @Test func chunkedBodyArrivesInPieces() {
         let r = client.fetch(server.url("/stream/5"))
-        #expect(r.error == CN_OK)
+        #expect(r.error == GAB_OK)
         #expect(r.text == (0..<5).map { "chunk-\($0)\n" }.joined())
         #expect(r.chunks >= 5)
     }

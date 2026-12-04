@@ -113,7 +113,7 @@ public struct HTTPError: Error, Sendable, CustomStringConvertible {
     public var status: Int { result.status }
 
     /// Decodes the server's error body: `try error.decode(APIError.self)`.
-    public func decode<T: Decodable>(_ type: T.Type, using decoder: JSONDecoder = .cmob) throws -> T {
+    public func decode<T: Decodable>(_ type: T.Type, using decoder: JSONDecoder = .gabriel) throws -> T {
         try decoder.decode(type, from: result.body)
     }
 
@@ -136,7 +136,7 @@ extension HTTPResult {
     public var isSuccess: Bool { (200..<300).contains(status) }
     public var text: String { String(decoding: body, as: UTF8.self) }
 
-    public func decode<T: Decodable>(_ type: T.Type = T.self, using decoder: JSONDecoder = .cmob) throws -> T {
+    public func decode<T: Decodable>(_ type: T.Type = T.self, using decoder: JSONDecoder = .gabriel) throws -> T {
         try decoder.decode(type, from: body)
     }
 
@@ -175,7 +175,7 @@ extension HTTPRequest {
 extension JSONDecoder {
     /// ISO 8601 dates with or without fractional seconds; keys as written.
     /// For snake_case APIs set `keyDecodingStrategy = .convertFromSnakeCase`.
-    public static var cmob: JSONDecoder {
+    public static var gabriel: JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
@@ -190,7 +190,7 @@ extension JSONDecoder {
 
 extension JSONEncoder {
     /// ISO 8601 dates; keys as written.
-    public static var cmob: JSONEncoder {
+    public static var gabriel: JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         return encoder
@@ -328,7 +328,7 @@ extension HTTPClient {
             request.body = Data(fields.encoded.utf8)
             request.setValue("application/x-www-form-urlencoded", forHeader: "Content-Type")
         case .multipart(let parts):
-            let boundary = "cmob-\(UUID().uuidString)"
+            let boundary = "gabriel-\(UUID().uuidString)"
             request.body = multipartBody(parts, boundary: boundary)
             request.setValue("multipart/form-data; boundary=\(boundary)", forHeader: "Content-Type")
         case .data(let data, let contentType):

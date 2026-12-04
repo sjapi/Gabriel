@@ -1,4 +1,4 @@
-import CMobNet
+import CGabriel
 import Foundation
 
 public struct HTTPHeader: Sendable, Equatable {
@@ -77,7 +77,7 @@ public struct NetworkError: Error, Sendable, Equatable {
     }
 }
 
-/// An HTTP client backed by CMobNet (libcurl + OpenSSL). Thread safe.
+/// An HTTP client backed by Gabriel (libcurl + OpenSSL). Thread safe.
 public final class HTTPClient: @unchecked Sendable {
     public struct Configuration: Sendable {
         public var userAgent: String?
@@ -96,8 +96,8 @@ public final class HTTPClient: @unchecked Sendable {
         public var retry = RetryPolicy()
         /// Whole request, seconds; 0 means no limit.
         public var timeout: TimeInterval = 60
-        public var decoder: JSONDecoder = .cmob
-        public var encoder: JSONEncoder = .cmob
+        public var decoder: JSONDecoder = .gabriel
+        public var encoder: JSONEncoder = .gabriel
         /// Last chance to change a request, after auth: signing, logging.
         public var onRequest: (@Sendable (inout HTTPRequest) async throws -> Void)?
         /// Sees every response, including ones that will be retried.
@@ -117,7 +117,7 @@ public final class HTTPClient: @unchecked Sendable {
     let refreshes = SingleFlight()
     let acceptLanguage = preferredLanguagesHeader()
 
-    public static var version: String { String(cString: cn_version()) }
+    public static var version: String { String(cString: gab_version()) }
 
     /// `HTTPClient(baseURL: url) { $0.auth = ...; $0.headers["X-App"] = "1.0" }`
     public convenience init(baseURL: URL? = nil, configure: (inout Configuration) -> Void = { _ in }) {
@@ -129,7 +129,7 @@ public final class HTTPClient: @unchecked Sendable {
 
     public init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
-        var config = cn_config_default()
+        var config = gab_config_default()
         config.connect_timeout = configuration.connectTimeout
         config.max_connections_per_host = UInt32(max(1, configuration.maxConnectionsPerHost))
         // the C client copies the strings
@@ -139,13 +139,13 @@ public final class HTTPClient: @unchecked Sendable {
                     config.user_agent = agent
                     config.ca_file = ca
                     config.pinned_public_key = pin
-                    return cn_client_create(&config)
+                    return gab_client_create(&config)
                 }
             }
         }
     }
 
-    deinit { cn_client_destroy(raw) }
+    deinit { gab_client_destroy(raw) }
 
     /// Performs the request and collects the whole body.
     public func data(for request: HTTPRequest) async throws -> HTTPResult {
@@ -185,7 +185,7 @@ private final class Call: @unchecked Sendable {
     private let lock = NSLock()
     private let client: OpaquePointer
     private let streaming: AsyncThrowingStream<Data, Error>.Continuation?
-    private var task: cn_task = 0
+    private var task: gab_task = 0
     private var cancelled = false
     private var finished = false
     private var response: HTTPResponse?
@@ -200,25 +200,25 @@ private final class Call: @unchecked Sendable {
 
     func start(_ request: HTTPRequest) {
         let context = Unmanaged.passRetained(self).toOpaque()   // released in on_complete
-        var callbacks = cn_callbacks(context: context, on_response: callOnResponse, on_data: callOnData,
+        var callbacks = gab_callbacks(context: context, on_response: callOnResponse, on_data: callOnData,
                                      on_complete: callOnComplete)
         let names = request.headers.map { strdup($0.name)! }, values = request.headers.map { strdup($0.value)! }
         defer { (names + values).forEach { free($0) } }
-        var headers = zip(names, values).map { cn_header(name: $0, value: $1) }
+        var headers = zip(names, values).map { gab_header(name: $0, value: $1) }
 
-        let id: cn_task = request.method.rawValue.withCString { method in
+        let id: gab_task = request.method.rawValue.withCString { method in
             request.url.absoluteString.withCString { url in
                 headers.withUnsafeMutableBufferPointer { h in
-                    var r = cn_request_make(method, url)
+                    var r = gab_request_make(method, url)
                     r.headers = UnsafePointer(h.baseAddress)
                     r.header_count = h.count
                     r.timeout = request.timeout
                     r.max_redirects = UInt32(max(0, request.maxRedirects))
-                    guard let body = request.body else { return cn_client_start(client, &r, &callbacks) }
+                    guard let body = request.body else { return gab_client_start(client, &r, &callbacks) }
                     return body.withUnsafeBytes { b in
                         r.body = b.baseAddress ?? UnsafeRawPointer(bitPattern: 1)
                         r.body_length = b.count
-                        return cn_client_start(client, &r, &callbacks)
+                        return gab_client_start(client, &r, &callbacks)
                     }
                 }
             }
@@ -232,15 +232,15 @@ private final class Call: @unchecked Sendable {
             task = id
             return cancelled
         }
-        if cancelNow { cn_client_cancel(client, id) }
+        if cancelNow { gab_client_cancel(client, id) }
     }
 
     func cancel() {
-        let id: cn_task = lock.withLock {
+        let id: gab_task = lock.withLock {
             cancelled = true
             return finished ? 0 : task
         }
-        if id != 0 { cn_client_cancel(client, id) }
+        if id != 0 { gab_client_cancel(client, id) }
     }
 
     fileprivate func didReceive(_ r: HTTPResponse) {
@@ -290,7 +290,7 @@ private func call(_ context: UnsafeMutableRawPointer?) -> Call {
     Unmanaged<Call>.fromOpaque(context!).takeUnretainedValue()
 }
 
-private func callOnResponse(_ context: UnsafeMutableRawPointer?, _ response: UnsafePointer<cn_response>?) {
+private func callOnResponse(_ context: UnsafeMutableRawPointer?, _ response: UnsafePointer<gab_response>?) {
     let r = response!.pointee
     let headers = (0..<r.header_count).map {
         HTTPHeader(name: String(cString: r.headers[$0].name), value: String(cString: r.headers[$0].value))
@@ -303,17 +303,17 @@ private func callOnData(_ context: UnsafeMutableRawPointer?, _ data: UnsafeRawPo
     call(context).didReceive(Data(bytes: data!, count: length))
 }
 
-private func callOnComplete(_ context: UnsafeMutableRawPointer?, _ error: cn_error, _ message: UnsafePointer<CChar>?,
-                            _ metrics: UnsafePointer<cn_metrics>?) {
+private func callOnComplete(_ context: UnsafeMutableRawPointer?, _ error: gab_error, _ message: UnsafePointer<CChar>?,
+                            _ metrics: UnsafePointer<gab_metrics>?) {
     let c = Unmanaged<Call>.fromOpaque(context!).takeRetainedValue()
     let m = metrics!.pointee
     switch error {
-    case CN_OK:
+    case GAB_OK:
         c.complete(.success(HTTPMetrics(nameLookup: m.name_lookup, connect: m.connect, tlsHandshake: m.tls_handshake,
                                         firstByte: m.first_byte, total: m.total, bytesSent: m.bytes_sent,
                                         bytesReceived: m.bytes_received, redirects: Int(m.redirects),
                                         reusedConnection: m.reused_connection)))
-    case CN_ERR_CANCELLED:
+    case GAB_ERR_CANCELLED:
         c.complete(.failure(CancellationError()))
     default:
         c.complete(.failure(NetworkError(code: NetworkError.Code(error),
@@ -322,17 +322,17 @@ private func callOnComplete(_ context: UnsafeMutableRawPointer?, _ error: cn_err
 }
 
 extension NetworkError.Code {
-    init(_ error: cn_error) {
+    init(_ error: gab_error) {
         switch error {
-        case CN_ERR_INVALID_ARGUMENT: self = .invalidArgument
-        case CN_ERR_TIMEOUT: self = .timeout
-        case CN_ERR_RESOLVE: self = .resolve
-        case CN_ERR_CONNECT: self = .connect
-        case CN_ERR_TLS: self = .tls
-        case CN_ERR_TOO_MANY_REDIRECTS: self = .tooManyRedirects
-        case CN_ERR_SEND: self = .send
-        case CN_ERR_RECEIVE: self = .receive
-        case CN_ERR_PROTOCOL: self = .protocolError
+        case GAB_ERR_INVALID_ARGUMENT: self = .invalidArgument
+        case GAB_ERR_TIMEOUT: self = .timeout
+        case GAB_ERR_RESOLVE: self = .resolve
+        case GAB_ERR_CONNECT: self = .connect
+        case GAB_ERR_TLS: self = .tls
+        case GAB_ERR_TOO_MANY_REDIRECTS: self = .tooManyRedirects
+        case GAB_ERR_SEND: self = .send
+        case GAB_ERR_RECEIVE: self = .receive
+        case GAB_ERR_PROTOCOL: self = .protocolError
         default: self = .internal
         }
     }

@@ -1,5 +1,5 @@
 /*
- * In-process HTTP/1.1 test server (HTTP or HTTPS) for CMobNet tests.
+ * In-process HTTP/1.1 test server (HTTP or HTTPS) for Gabriel tests.
  * Listens on 127.0.0.1 on a random port. Routes:
  *
  *   /get               200, body "GET /get"
@@ -20,8 +20,8 @@
  *   /retry-after/<key>/<s>  first request 429 with Retry-After: <s>, then 200
  *   /json              {"id":42,"full_name":"Anna","created_at":"2026-12-05T10:00:00Z"}
  */
-#ifndef CMOBNET_TEST_SERVER_H
-#define CMOBNET_TEST_SERVER_H
+#ifndef GABRIEL_TEST_SERVER_H
+#define GABRIEL_TEST_SERVER_H
 
 #include <stdint.h>
 

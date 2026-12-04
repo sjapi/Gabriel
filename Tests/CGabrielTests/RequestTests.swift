@@ -1,4 +1,4 @@
-import CMobNet
+import CGabriel
 import Foundation
 import Testing
 
@@ -8,7 +8,7 @@ import Testing
 
     @Test func getReturnsBodyAndStatus() {
         let r = client.fetch(server.url("/get"))
-        #expect(r.error == CN_OK)
+        #expect(r.error == GAB_OK)
         #expect(r.status == 200)
         #expect(r.text == "GET /get")
         #expect(r.httpVersion == 11)
@@ -22,7 +22,7 @@ import Testing
 
     @Test func headIsSentWithoutBody() {
         let r = client.fetch(server.url("/get"), method: "HEAD")
-        #expect(r.error == CN_OK && r.status == 200 && r.body.isEmpty)
+        #expect(r.error == GAB_OK && r.status == 200 && r.body.isEmpty)
         #expect(r.header("Content-Length") == ["9"])   // length of "HEAD /get", body not sent
     }
 
@@ -32,9 +32,9 @@ import Testing
         #expect(r.text.contains("Accept: text/plain"))
     }
 
-    @Test func defaultUserAgentIdentifiesCMobNet() {
+    @Test func defaultUserAgentIdentifiesGabriel() {
         let r = client.fetch(server.url("/headers"))
-        #expect(r.text.contains("User-Agent: CMobNet/"))
+        #expect(r.text.contains("User-Agent: Gabriel/"))
     }
 
     @Test func customUserAgent() {
@@ -54,12 +54,12 @@ import Testing
     @Test func largeUploadIsEchoed() {
         let body = pattern(3 * 1024 * 1024)
         let r = client.fetch(server.url("/echo"), method: "PUT", body: body, timeout: 30)
-        #expect(r.error == CN_OK)
+        #expect(r.error == GAB_OK)
         #expect(r.body == body)
     }
 
     @Test func emptyPostBodyIsAllowed() {
         let r = client.fetch(server.url("/echo"), method: "POST", body: Data())
-        #expect(r.error == CN_OK && r.body.isEmpty)
+        #expect(r.error == GAB_OK && r.body.isEmpty)
     }
 }

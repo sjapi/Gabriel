@@ -1,4 +1,4 @@
-import CMobNet
+import CGabriel
 import Foundation
 import Testing
 
@@ -9,14 +9,14 @@ import Testing
     @Test(arguments: [201, 400, 404, 500])
     func statusCodesAreResponsesNotErrors(code: Int) {
         let r = client.fetch(server.url("/status/\(code)"))
-        #expect(r.error == CN_OK)
+        #expect(r.error == GAB_OK)
         #expect(r.status == code)
         #expect(r.text == "status \(code)")
     }
 
     @Test func noContentHasEmptyBody() {
         let r = client.fetch(server.url("/status/204"))
-        #expect(r.error == CN_OK && r.status == 204 && r.body.isEmpty)
+        #expect(r.error == GAB_OK && r.status == 204 && r.body.isEmpty)
         #expect(r.events == ["response", "complete"])
     }
 
@@ -51,8 +51,8 @@ import Testing
 
     @Test func serverClosingConnectionStillCompletes() {
         let r = client.fetch(server.url("/close"))
-        #expect(r.error == CN_OK && r.text == "ok")
+        #expect(r.error == GAB_OK && r.text == "ok")
         let again = client.fetch(server.url("/get"))
-        #expect(again.error == CN_OK)
+        #expect(again.error == GAB_OK)
     }
 }

@@ -1,5 +1,5 @@
-import CMobNetKit
-import CMobNetTestSupport
+import GabrielNet
+import GabrielTestSupport
 import Foundation
 import Testing
 

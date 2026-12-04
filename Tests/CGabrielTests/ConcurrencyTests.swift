@@ -1,4 +1,4 @@
-import CMobNet
+import CGabriel
 import Foundation
 import Testing
 
@@ -10,7 +10,7 @@ import Testing
         let recorders = (0..<50).map { i in client.start(server.url(i % 2 == 0 ? "/delay/50" : "/bytes/\(1000 + i)")) }
         for (i, r) in recorders.enumerated() {
             #expect(r.wait(30))
-            #expect(r.error == CN_OK)
+            #expect(r.error == GAB_OK)
             if i % 2 == 1 { #expect(r.body == pattern(1000 + i)) }
         }
     }
@@ -31,7 +31,7 @@ import Testing
             let r = client.start(server.url("/get"))
             lock.withLock { recorders.append(r) }
         }
-        for r in recorders { #expect(r.wait() && r.error == CN_OK) }
+        for r in recorders { #expect(r.wait() && r.error == GAB_OK) }
         #expect(recorders.count == 16)
     }
 
@@ -46,7 +46,7 @@ import Testing
     @Test func connectionsPerHostAreLimited() {
         let client = Client { $0.max_connections_per_host = 2 }
         let recorders = (0..<8).map { _ in client.start(server.url("/delay/100")) }
-        for r in recorders { #expect(r.wait() && r.error == CN_OK) }
+        for r in recorders { #expect(r.wait() && r.error == GAB_OK) }
         #expect(server.connections <= 2)
     }
 }

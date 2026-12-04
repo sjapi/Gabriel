@@ -1,11 +1,11 @@
 /*
- * CMobNet implementation: one network thread per client drives all transfers
+ * Gabriel implementation: one network thread per client drives all transfers
  * through libcurl's multi interface (curl_multi_perform + curl_multi_poll).
  * Other threads only touch the client under `lock`: they queue new transfers
  * and cancellation requests, then wake the network thread with
  * curl_multi_wakeup.
  */
-#include "cmobnet.h"
+#include "gabriel.h"
 
 #include <curl/curl.h>
 #include <pthread.h>
@@ -14,11 +14,11 @@
 #include <string.h>
 #include <strings.h>
 
-#define CN_VERSION "0.1.0"
+#define GAB_VERSION "0.1.0"
 
 typedef struct transfer {
     struct transfer *next;
-    cn_task id;
+    gab_task id;
     CURL *easy;
     struct curl_slist *request_headers;
     char *method, *url;
@@ -27,27 +27,27 @@ typedef struct transfer {
     bool has_body;
     double timeout;
     uint32_t max_redirects;
-    cn_callbacks callbacks;
+    gab_callbacks callbacks;
 
-    cn_header *headers;            /* of the latest response head */
+    gab_header *headers;            /* of the latest response head */
     size_t header_count, header_cap;
     bool response_delivered;
     uint64_t bytes_received;
     char error[CURL_ERROR_SIZE];
 } transfer;
 
-struct cn_client {
+struct gab_client {
     CURLM *multi;
     pthread_t thread;
     pthread_mutex_t lock;
 
     /* guarded by lock */
     transfer *queued;              /* started, not yet seen by the network thread (newest first) */
-    cn_task *live;                 /* ids that have not completed yet */
+    gab_task *live;                 /* ids that have not completed yet */
     size_t live_count, live_cap;
-    cn_task *cancels;
+    gab_task *cancels;
     size_t cancel_count, cancel_cap;
-    cn_task next_id;
+    gab_task next_id;
     bool stopping;
     bool detach_on_exit;           /* destroyed from its own network thread */
 
@@ -63,7 +63,7 @@ struct cn_client {
 
 static char *dup_or_null(const char *s) { return s ? strdup(s) : NULL; }
 
-static void push_id(cn_task **list, size_t *count, size_t *cap, cn_task id) {
+static void push_id(gab_task **list, size_t *count, size_t *cap, gab_task id) {
     if (*count == *cap) {
         *cap = *cap ? *cap * 2 : 16;
         *list = realloc(*list, *cap * sizeof **list);
@@ -71,7 +71,7 @@ static void push_id(cn_task **list, size_t *count, size_t *cap, cn_task id) {
     (*list)[(*count)++] = id;
 }
 
-static bool remove_id(cn_task *list, size_t *count, cn_task id) {
+static bool remove_id(gab_task *list, size_t *count, gab_task id) {
     for (size_t i = 0; i < *count; i++) {
         if (list[i] == id) {
             list[i] = list[--*count];
@@ -86,39 +86,39 @@ static char version_string[256];
 
 static void global_init(void) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
-    snprintf(version_string, sizeof version_string, "CMobNet/%s %s", CN_VERSION, curl_version());
+    snprintf(version_string, sizeof version_string, "Gabriel/%s %s", GAB_VERSION, curl_version());
 }
 
-const char *cn_version(void) {
+const char *gab_version(void) {
     pthread_once(&global_once, global_init);
     return version_string;
 }
 
-const char *cn_error_name(cn_error error) {
+const char *gab_error_name(gab_error error) {
     switch (error) {
-    case CN_OK: return "ok";
-    case CN_ERR_INVALID_ARGUMENT: return "invalid_argument";
-    case CN_ERR_CANCELLED: return "cancelled";
-    case CN_ERR_TIMEOUT: return "timeout";
-    case CN_ERR_RESOLVE: return "resolve";
-    case CN_ERR_CONNECT: return "connect";
-    case CN_ERR_TLS: return "tls";
-    case CN_ERR_TOO_MANY_REDIRECTS: return "too_many_redirects";
-    case CN_ERR_SEND: return "send";
-    case CN_ERR_RECEIVE: return "receive";
-    case CN_ERR_PROTOCOL: return "protocol";
-    case CN_ERR_INTERNAL: return "internal";
+    case GAB_OK: return "ok";
+    case GAB_ERR_INVALID_ARGUMENT: return "invalid_argument";
+    case GAB_ERR_CANCELLED: return "cancelled";
+    case GAB_ERR_TIMEOUT: return "timeout";
+    case GAB_ERR_RESOLVE: return "resolve";
+    case GAB_ERR_CONNECT: return "connect";
+    case GAB_ERR_TLS: return "tls";
+    case GAB_ERR_TOO_MANY_REDIRECTS: return "too_many_redirects";
+    case GAB_ERR_SEND: return "send";
+    case GAB_ERR_RECEIVE: return "receive";
+    case GAB_ERR_PROTOCOL: return "protocol";
+    case GAB_ERR_INTERNAL: return "internal";
     }
     return "unknown";
 }
 
-static cn_error map_error(CURLcode code) {
+static gab_error map_error(CURLcode code) {
     switch (code) {
-    case CURLE_OK: return CN_OK;
-    case CURLE_OPERATION_TIMEDOUT: return CN_ERR_TIMEOUT;
+    case CURLE_OK: return GAB_OK;
+    case CURLE_OPERATION_TIMEDOUT: return GAB_ERR_TIMEOUT;
     case CURLE_COULDNT_RESOLVE_HOST:
-    case CURLE_COULDNT_RESOLVE_PROXY: return CN_ERR_RESOLVE;
-    case CURLE_COULDNT_CONNECT: return CN_ERR_CONNECT;
+    case CURLE_COULDNT_RESOLVE_PROXY: return GAB_ERR_RESOLVE;
+    case CURLE_COULDNT_CONNECT: return GAB_ERR_CONNECT;
     case CURLE_SSL_CONNECT_ERROR:
     case CURLE_PEER_FAILED_VERIFICATION:
     case CURLE_SSL_CERTPROBLEM:
@@ -127,20 +127,20 @@ static cn_error map_error(CURLcode code) {
     case CURLE_SSL_PINNEDPUBKEYNOTMATCH:
     case CURLE_SSL_ISSUER_ERROR:
     case CURLE_SSL_CRL_BADFILE:
-    case CURLE_SSL_INVALIDCERTSTATUS: return CN_ERR_TLS;
-    case CURLE_TOO_MANY_REDIRECTS: return CN_ERR_TOO_MANY_REDIRECTS;
-    case CURLE_SEND_ERROR: return CN_ERR_SEND;
+    case CURLE_SSL_INVALIDCERTSTATUS: return GAB_ERR_TLS;
+    case CURLE_TOO_MANY_REDIRECTS: return GAB_ERR_TOO_MANY_REDIRECTS;
+    case CURLE_SEND_ERROR: return GAB_ERR_SEND;
     case CURLE_RECV_ERROR:
     case CURLE_PARTIAL_FILE:
-    case CURLE_GOT_NOTHING: return CN_ERR_RECEIVE;
+    case CURLE_GOT_NOTHING: return GAB_ERR_RECEIVE;
     case CURLE_UNSUPPORTED_PROTOCOL:
     case CURLE_URL_MALFORMAT:
     case CURLE_WEIRD_SERVER_REPLY:
     case CURLE_BAD_CONTENT_ENCODING:
     case CURLE_HTTP2:
-    case CURLE_HTTP2_STREAM: return CN_ERR_PROTOCOL;
-    case CURLE_ABORTED_BY_CALLBACK: return CN_ERR_CANCELLED;
-    default: return CN_ERR_INTERNAL;
+    case CURLE_HTTP2_STREAM: return GAB_ERR_PROTOCOL;
+    case CURLE_ABORTED_BY_CALLBACK: return GAB_ERR_CANCELLED;
+    default: return GAB_ERR_INTERNAL;
     }
 }
 
@@ -159,16 +159,16 @@ static bool valid_url(const char *url) {
 
 /* ---- defaults --------------------------------------------------------------- */
 
-cn_config cn_config_default(void) {
-    cn_config c;
+gab_config gab_config_default(void) {
+    gab_config c;
     memset(&c, 0, sizeof c);
     c.connect_timeout = 15;
     c.max_connections_per_host = 6;
     return c;
 }
 
-cn_request cn_request_make(const char *method, const char *url) {
-    cn_request r;
+gab_request gab_request_make(const char *method, const char *url) {
+    gab_request r;
     memset(&r, 0, sizeof r);
     r.method = method ? method : "GET";
     r.url = url;
@@ -207,7 +207,7 @@ static void deliver_response(transfer *t) {
     curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_getinfo(t->easy, CURLINFO_HTTP_VERSION, &version);
     curl_easy_getinfo(t->easy, CURLINFO_EFFECTIVE_URL, &url);
-    cn_response r = {
+    gab_response r = {
         .status = (int)status,
         .http_version = version == CURL_HTTP_VERSION_1_0   ? 10
                         : version == CURL_HTTP_VERSION_2_0 ? 20
@@ -236,7 +236,7 @@ static size_t on_header(char *line, size_t size, size_t count, void *user) {
         t->header_cap = t->header_cap ? t->header_cap * 2 : 16;
         t->headers = realloc(t->headers, t->header_cap * sizeof *t->headers);
     }
-    t->headers[t->header_count++] = (cn_header){strndup(line, (size_t)(colon - line)), strndup(v, (size_t)(end - v))};
+    t->headers[t->header_count++] = (gab_header){strndup(line, (size_t)(colon - line)), strndup(v, (size_t)(end - v))};
     return len;
 }
 
@@ -255,7 +255,7 @@ static double seconds(CURL *easy, CURLINFO info) {
     return (double)us / 1e6;
 }
 
-static void configure(cn_client *c, transfer *t) {
+static void configure(gab_client *c, transfer *t) {
     CURL *e = t->easy = curl_easy_init();
     curl_easy_setopt(e, CURLOPT_PRIVATE, t);
     curl_easy_setopt(e, CURLOPT_URL, t->url);
@@ -294,9 +294,9 @@ static void configure(cn_client *c, transfer *t) {
 }
 
 /* Completes a transfer: on_complete runs exactly once, then it is freed. */
-static void finish(cn_client *c, transfer *t, cn_error error, const char *message) {
-    if (error == CN_OK) deliver_response(t);
-    cn_metrics m;
+static void finish(gab_client *c, transfer *t, gab_error error, const char *message) {
+    if (error == GAB_OK) deliver_response(t);
+    gab_metrics m;
     memset(&m, 0, sizeof m);
     if (t->easy) {
         long connects = 0, redirects = 0;
@@ -311,7 +311,7 @@ static void finish(cn_client *c, transfer *t, cn_error error, const char *messag
         curl_easy_getinfo(t->easy, CURLINFO_NUM_CONNECTS, &connects);
         m.bytes_sent = (uint64_t)sent;
         m.redirects = (uint32_t)redirects;
-        m.reused_connection = error == CN_OK && connects == 0;
+        m.reused_connection = error == GAB_OK && connects == 0;
         curl_multi_remove_handle(c->multi, t->easy);
     }
     m.bytes_received = t->bytes_received;
@@ -330,7 +330,7 @@ static void finish(cn_client *c, transfer *t, cn_error error, const char *messag
     transfer_free(t);
 }
 
-static transfer *find_running(cn_client *c, cn_task id) {
+static transfer *find_running(gab_client *c, gab_task id) {
     for (transfer *t = c->running; t; t = t->next)
         if (t->id == id) return t;
     return NULL;
@@ -338,7 +338,7 @@ static transfer *find_running(cn_client *c, cn_task id) {
 
 /* ---- network thread --------------------------------------------------------- */
 
-static void client_free(cn_client *c) {
+static void client_free(gab_client *c) {
     curl_multi_cleanup(c->multi);
     pthread_mutex_destroy(&c->lock);
     free(c->live);
@@ -350,13 +350,13 @@ static void client_free(cn_client *c) {
 }
 
 static void *network_main(void *arg) {
-    cn_client *c = arg;
+    gab_client *c = arg;
     for (;;) {
         pthread_mutex_lock(&c->lock);
         transfer *queued = c->queued;
         c->queued = NULL;
         size_t cancel_count = c->cancel_count;
-        cn_task *cancels = NULL;
+        gab_task *cancels = NULL;
         if (cancel_count) {
             cancels = malloc(cancel_count * sizeof *cancels);
             memcpy(cancels, c->cancels, cancel_count * sizeof *cancels);
@@ -380,16 +380,16 @@ static void *network_main(void *arg) {
             t->next = c->running;
             c->running = t;
             if (curl_multi_add_handle(c->multi, t->easy) != CURLM_OK)
-                finish(c, t, CN_ERR_INTERNAL, "could not add transfer");
+                finish(c, t, GAB_ERR_INTERNAL, "could not add transfer");
         }
         for (size_t i = 0; i < cancel_count; i++) {
             transfer *t = find_running(c, cancels[i]);
-            if (t) finish(c, t, CN_ERR_CANCELLED, "cancelled");
+            if (t) finish(c, t, GAB_ERR_CANCELLED, "cancelled");
         }
         free(cancels);
 
         if (stopping) {
-            while (c->running) finish(c, c->running, CN_ERR_CANCELLED, "client destroyed");
+            while (c->running) finish(c, c->running, GAB_ERR_CANCELLED, "client destroyed");
             break;
         }
 
@@ -416,17 +416,17 @@ static void *network_main(void *arg) {
 
 /* ---- public API --------------------------------------------------------------- */
 
-cn_client *cn_client_create(const cn_config *config) {
+gab_client *gab_client_create(const gab_config *config) {
     pthread_once(&global_once, global_init);
-    cn_config cfg = config ? *config : cn_config_default();
-    cn_client *c = calloc(1, sizeof *c);
+    gab_config cfg = config ? *config : gab_config_default();
+    gab_client *c = calloc(1, sizeof *c);
     c->multi = curl_multi_init();
     if (!c->multi) {
         free(c);
         return NULL;
     }
     char agent[64];
-    snprintf(agent, sizeof agent, "CMobNet/%s", CN_VERSION);
+    snprintf(agent, sizeof agent, "Gabriel/%s", GAB_VERSION);
     c->user_agent = strdup(cfg.user_agent ? cfg.user_agent : agent);
     c->ca_file = dup_or_null(cfg.ca_file);
     c->pin = dup_or_null(cfg.pinned_public_key);
@@ -441,7 +441,7 @@ cn_client *cn_client_create(const cn_config *config) {
     return c;
 }
 
-void cn_client_destroy(cn_client *c) {
+void gab_client_destroy(gab_client *c) {
     if (!c) return;
     bool own_thread = pthread_equal(pthread_self(), c->thread);
     pthread_mutex_lock(&c->lock);
@@ -457,7 +457,7 @@ void cn_client_destroy(cn_client *c) {
     client_free(c);
 }
 
-cn_task cn_client_start(cn_client *c, const cn_request *request, const cn_callbacks *callbacks) {
+gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_callbacks *callbacks) {
     if (!c || !request || !callbacks || !valid_url(request->url)) return 0;
 
     transfer *t = calloc(1, sizeof *t);
@@ -474,7 +474,7 @@ cn_task cn_client_start(cn_client *c, const cn_request *request, const cn_callba
     }
     bool has_content_type = false;
     for (size_t i = 0; i < request->header_count; i++) {
-        const cn_header *h = &request->headers[i];
+        const gab_header *h = &request->headers[i];
         if (!h->name || !h->value) continue;
         if (!strcasecmp(h->name, "Content-Type")) has_content_type = true;
         size_t n = strlen(h->name) + strlen(h->value) + 3;
@@ -497,13 +497,13 @@ cn_task cn_client_start(cn_client *c, const cn_request *request, const cn_callba
     t->next = c->queued;
     c->queued = t;
     push_id(&c->live, &c->live_count, &c->live_cap, t->id);
-    cn_task id = t->id;
+    gab_task id = t->id;
     pthread_mutex_unlock(&c->lock);
     curl_multi_wakeup(c->multi);
     return id;
 }
 
-bool cn_client_cancel(cn_client *c, cn_task task) {
+bool gab_client_cancel(gab_client *c, gab_task task) {
     if (!c || !task) return false;
     pthread_mutex_lock(&c->lock);
     bool live = false;
