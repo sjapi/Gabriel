@@ -56,7 +56,7 @@ case "${1:-}" in
     trap 'git worktree remove --force "$pages"' EXIT
     cd "$pages"
     if git fetch -q origin gh-pages 2>/dev/null; then git checkout -q -B gh-pages FETCH_HEAD; else git checkout -q --orphan gh-pages; fi
-    git rm -rq --ignore-unmatch . && git clean -fdxq
+    git rm -rfq --ignore-unmatch . && git clean -ffdxq
     cp -R "$OUT"/. .
     touch .nojekyll
     git add -A
