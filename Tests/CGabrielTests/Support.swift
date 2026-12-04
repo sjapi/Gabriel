@@ -1,0 +1,209 @@
+import CGabriel
+import GabrielTestSupport
+import Foundation
+import Testing
+
+/// A running in-process test server.
+final class TestServer {
+    let raw: OpaquePointer
+    let scheme: String
+
+    init(tls: Bool = false) {
+        if tls {
+            raw = ts_server_start(Resources.path("server.pem"), Resources.path("server-key.pem"))
+            scheme = "https"
+        } else {
+            raw = ts_server_start(nil, nil)
+            scheme = "http"
+        }
+    }
+
+    deinit { ts_server_stop(raw) }
+
+    var port: UInt16 { ts_server_port(raw) }
+    var connections: UInt32 { ts_server_connections(raw) }
+    var resumedSessions: UInt32 { ts_server_resumed_sessions(raw) }
+
+    /// TLS tests use "localhost" so the certificate's name matches.
+    func url(_ path: String) -> String {
+        "\(scheme)://\(scheme == "https" ? "localhost" : "127.0.0.1"):\(port)\(path)"
+    }
+}
+
+enum Resources {
+    static func path(_ file: String) -> String {
+        let name = (file as NSString).deletingPathExtension, ext = (file as NSString).pathExtension
+        return Bundle.module.path(forResource: name, ofType: ext, inDirectory: "Fixtures")!
+    }
+
+    static var pin: String {
+        try! String(contentsOfFile: path("server-pin.txt"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Owns a gab_client for one test.
+final class Client {
+    let raw: OpaquePointer
+    /// Callback contexts are unretained, so the client keeps them alive until it is destroyed.
+    private var started: [Recorder] = []
+    private let startedLock = NSLock()
+
+    init(_ configure: (inout gab_config) -> Void = { _ in }) {
+        var config = gab_config_default()
+        configure(&config)
+        raw = gab_client_create(&config)
+    }
+
+    /// Variant that keeps C strings alive while the config is used.
+    convenience init(caFile: String? = nil, pin: String? = nil, connectTimeout: Double = 0, userAgent: String? = nil) {
+        self.init { config in
+            config.connect_timeout = connectTimeout
+            config.ca_file = caFile.map { UnsafePointer(strdup($0)) }
+            config.pinned_public_key = pin.map { UnsafePointer(strdup($0)) }
+            config.user_agent = userAgent.map { UnsafePointer(strdup($0)) }
+        }
+    }
+
+    deinit { gab_client_destroy(raw) }   // completes every started request before returning
+
+    /// Starts a request and returns its recorder; strings are copied by the client.
+    @discardableResult
+    func start(_ url: String, method: String = "GET", headers: [(String, String)] = [], body: Data? = nil,
+               timeout: Double = 10, maxRedirects: UInt32 = 10, recorder: Recorder = Recorder()) -> Recorder {
+        let names = headers.map { strdup($0.0)! }, values = headers.map { strdup($0.1)! }
+        defer { (names + values).forEach { free($0) } }
+        var cHeaders = zip(names, values).map { gab_header(name: $0, value: $1) }
+        var callbacks = recorder.callbacks
+        // C strings must outlive gab_client_start, which copies them
+        let start: () -> gab_task = {
+            method.withCString { cMethod in
+                url.withCString { cURL in
+                    cHeaders.withUnsafeMutableBufferPointer { h in
+                        var request = gab_request_make(cMethod, cURL)
+                        request.timeout = timeout
+                        request.max_redirects = maxRedirects
+                        request.headers = UnsafePointer(h.baseAddress)
+                        request.header_count = h.count
+                        guard let body else { return gab_client_start(self.raw, &request, &callbacks) }
+                        return body.withUnsafeBytes { b in
+                            request.body = b.baseAddress ?? UnsafeRawPointer(bitPattern: 1)
+                            request.body_length = b.count
+                            return gab_client_start(self.raw, &request, &callbacks)
+                        }
+                    }
+                }
+            }
+        }
+        startedLock.withLock { started.append(recorder) }
+        recorder.task = start()
+        return recorder
+    }
+
+    /// Runs a request to completion.
+    func fetch(_ url: String, method: String = "GET", headers: [(String, String)] = [], body: Data? = nil,
+               timeout: Double = 10, maxRedirects: UInt32 = 10) -> Recorder {
+        let r = start(url, method: method, headers: headers, body: body, timeout: timeout, maxRedirects: maxRedirects)
+        #expect(r.wait(), "request did not complete")
+        return r
+    }
+}
+
+/// Records callbacks of one request. Callbacks arrive on the client's network thread.
+final class Recorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private let done = DispatchSemaphore(value: 0)
+    /// Optional detector shared by the recorders of one client.
+    let monitor: OverlapMonitor?
+
+    init(monitor: OverlapMonitor? = nil) { self.monitor = monitor }
+
+    var task: gab_task = 0
+    private(set) var events: [String] = []
+    private(set) var status = 0
+    private(set) var httpVersion = 0
+    private(set) var url = ""
+    private(set) var headers: [(String, String)] = []
+    private(set) var body = Data()
+    private(set) var chunks = 0
+    private(set) var error: gab_error?
+    private(set) var message = ""
+    private(set) var metrics = gab_metrics()
+    private(set) var completions = 0
+
+    var text: String { String(decoding: body, as: UTF8.self) }
+
+    func header(_ name: String) -> [String] {
+        headers.filter { $0.0.caseInsensitiveCompare(name) == .orderedSame }.map(\.1)
+    }
+
+    func wait(_ seconds: Double = 15) -> Bool { done.wait(timeout: .now() + seconds) == .success }
+
+    private func enter() { monitor?.enter() }
+    private func leave() { monitor?.leave() }
+
+    var callbacks: gab_callbacks {
+        gab_callbacks(
+            context: Unmanaged.passUnretained(self).toOpaque(),
+            on_response: { ctx, response in
+                let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
+                r.enter()
+                let p = response!.pointee
+                let headers = (0..<p.header_count).map { i in
+                    (String(cString: p.headers[i].name), String(cString: p.headers[i].value))
+                }
+                r.lock.withLock {
+                    r.events.append("response")
+                    r.status = Int(p.status)
+                    r.httpVersion = Int(p.http_version)
+                    r.url = String(cString: p.url)
+                    r.headers = headers
+                }
+                r.leave()
+            },
+            on_data: { ctx, data, length in
+                let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
+                r.enter()
+                r.lock.withLock {
+                    if r.events.last != "data" { r.events.append("data") }
+                    r.body.append(data!.assumingMemoryBound(to: UInt8.self), count: length)
+                    r.chunks += 1
+                }
+                r.leave()
+            },
+            on_complete: { ctx, error, message, metrics in
+                let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
+                r.enter()
+                r.lock.withLock {
+                    r.events.append("complete")
+                    r.error = error
+                    r.message = message.map { String(cString: $0) } ?? ""
+                    r.metrics = metrics!.pointee
+                    r.completions += 1
+                }
+                r.leave()
+                r.done.signal()
+            })
+    }
+}
+
+/// The byte pattern served by /bytes/<n>.
+func pattern(_ n: Int) -> Data { Data((0..<n).map { UInt8(($0 * 31) % 251) }) }
+
+let liveTestsEnabled = ProcessInfo.processInfo.environment["GABRIEL_OFFLINE"] == nil
+
+/// Counts callbacks that run while another callback of the same client is running.
+final class OverlapMonitor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = 0
+    private(set) var overlaps = 0
+
+    func enter() {
+        lock.withLock {
+            if active > 0 { overlaps += 1 }
+            active += 1
+        }
+        usleep(200)   // widen the window so overlapping callbacks would be caught
+    }
+
+    func leave() { lock.withLock { active -= 1 } }
+}

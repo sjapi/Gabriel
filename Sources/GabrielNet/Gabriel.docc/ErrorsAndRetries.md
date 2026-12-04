@@ -1,0 +1,50 @@
+# Errors and Retries
+
+One error type, and retries that are safe by default.
+
+## One error to catch
+
+Every failure is a ``Gabriel/Error``. Its ``Gabriel/Error/kind-swift.property`` says what
+happened: `.http` when the server answered with a status outside 200..<300,
+or a transport problem such as `.timeout`, `.connect` or `.tls`.
+
+```swift
+do {
+    let user: User = try await api.get("users/42")
+} catch let error as Gabriel.Error where error.status == 404 {
+    showNotFound()
+} catch let error as Gabriel.Error where error.kind == .http {
+    let problem = try? error.decode(APIProblem.self)   // the server's error body
+    show(problem?.message ?? "\(error)")
+} catch {
+    show("\(error)")                                   // "timeout: ...", "HTTP 500: ..."
+}
+```
+
+Cancelling the task cancels the transfer and throws `CancellationError`.
+
+## Retries
+
+These requests are repeated automatically, up to 2 times:
+
+- methods that are safe to repeat: GET, HEAD, PUT, DELETE, OPTIONS, TRACE,
+  and POST or PATCH that carry an `Idempotency-Key` header;
+- after statuses 408, 429, 500, 502, 503 and 504, or a lost connection.
+
+The wait grows exponentially with random jitter, so many clients do not hit a
+recovering server at the same moment. A `Retry-After` header is honoured, up
+to ``Gabriel/Retry/maxRetryAfter`` (60 seconds); a longer one returns the error.
+
+```swift
+let api = Gabriel(baseURL: url) {
+    $0.retry = Gabriel.Retry(limit: 4, baseDelay: 0.5)
+}
+let once = Gabriel(baseURL: url) { $0.retry = .none }
+```
+
+A POST is never repeated on its own: the server may have created the order
+already. Send an idempotency key if your API supports one:
+
+```swift
+try await api.post("orders", body: .json(order), headers: ["Idempotency-Key": order.id])
+```
