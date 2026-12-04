@@ -17,11 +17,17 @@ extension Gabriel {
         public init(stringLiteral value: String) { self.init(rawValue: value) }
         public var description: String { rawValue }
 
+        /// GET: read.
         public static let get: Method = "GET"
+        /// POST: create or act; not retried without an `Idempotency-Key`.
         public static let post: Method = "POST"
+        /// PUT: replace.
         public static let put: Method = "PUT"
+        /// PATCH: change part.
         public static let patch: Method = "PATCH"
+        /// DELETE: remove.
         public static let delete: Method = "DELETE"
+        /// HEAD: like GET, headers only.
         public static let head: Method = "HEAD"
 
         /// Safe to repeat: retried automatically.
@@ -31,8 +37,10 @@ extension Gabriel {
     /// Query parameters in order. `["q": "anna", "page": 2, "ids": [1, 2], "skip": nil]`
     /// gives `q=anna&page=2&ids=1&ids=2`: arrays repeat the key, nil is dropped.
     public struct Query: ExpressibleByDictionaryLiteral, Sendable {
+        /// Name and value pairs in order; a name may repeat.
         public var items: [(name: String, value: String)]
 
+        /// Creates a query from pairs, for repeated keys in a set order.
         public init(_ items: [(name: String, value: String)] = []) { self.items = items }
 
         public init(dictionaryLiteral elements: (String, (any Sendable)?)...) {
@@ -53,18 +61,27 @@ extension Gabriel {
 
     /// Request body; each kind sets its own Content-Type.
     public enum Body {
+        /// Encoded with the client's encoder; `application/json`.
         case json(any Encodable)
+        /// `application/x-www-form-urlencoded`, as HTML forms send.
         case form(Query)
+        /// `multipart/form-data`, for file uploads.
         case multipart([Part])
+        /// Raw bytes with the given content type.
         case data(Data, contentType: String = "application/octet-stream")
 
         /// One field of a multipart/form-data body.
         public struct Part: Sendable {
+            /// Form field name.
             public var name: String
+            /// Field content.
             public var data: Data
+            /// File name shown to the server; makes the part a file.
             public var filename: String?
+            /// Content type; files default to `application/octet-stream`.
             public var contentType: String?
 
+            /// Creates a field or, with a file name, a file.
             public init(name: String, data: Data, filename: String? = nil, contentType: String? = nil) {
                 self.name = name
                 self.data = data
@@ -72,6 +89,7 @@ extension Gabriel {
                 self.contentType = contentType
             }
 
+            /// A plain text field.
             public static func text(_ name: String, _ value: String) -> Part { Part(name: name, data: Data(value.utf8)) }
         }
     }
@@ -97,14 +115,17 @@ extension Gabriel {
         public var baseDelay: TimeInterval
         /// A longer `Retry-After` is not waited for: the error is returned.
         public var maxRetryAfter: TimeInterval
+        /// Statuses worth another try.
         public var statuses: Set<Int> = [408, 429, 500, 502, 503, 504]
 
+        /// Creates a policy; the defaults are what a client starts with.
         public init(limit: Int = 2, baseDelay: TimeInterval = 0.3, maxRetryAfter: TimeInterval = 60) {
             self.limit = limit
             self.baseDelay = baseDelay
             self.maxRetryAfter = maxRetryAfter
         }
 
+        /// Never retry.
         public static let none = Retry(limit: 0)
     }
 
@@ -141,47 +162,57 @@ extension JSONEncoder {
 // MARK: - Verbs
 
 extension Gabriel {
+    /// GET; returns the response.
     @discardableResult
     public func get(_ path: String, query: Query = [:], headers: [String: String] = [:]) async throws -> Response {
         try await send(.get, path, query: query, headers: headers)
     }
 
+    /// GET; decodes the JSON response.
     public func get<T: Decodable>(_ path: String, query: Query = [:], headers: [String: String] = [:]) async throws -> T {
         try await send(.get, path, query: query, headers: headers)
     }
+    /// POST; returns the response.
 
     @discardableResult
     public func post(_ path: String, query: Query = [:], body: Body? = nil, headers: [String: String] = [:]) async throws -> Response {
         try await send(.post, path, query: query, body: body, headers: headers)
     }
 
+    /// POST; decodes the JSON response.
     public func post<T: Decodable>(_ path: String, query: Query = [:], body: Body? = nil, headers: [String: String] = [:]) async throws -> T {
         try await send(.post, path, query: query, body: body, headers: headers)
     }
+    /// PUT; returns the response.
 
     @discardableResult
     public func put(_ path: String, query: Query = [:], body: Body? = nil, headers: [String: String] = [:]) async throws -> Response {
         try await send(.put, path, query: query, body: body, headers: headers)
     }
 
+    /// PUT; decodes the JSON response.
     public func put<T: Decodable>(_ path: String, query: Query = [:], body: Body? = nil, headers: [String: String] = [:]) async throws -> T {
         try await send(.put, path, query: query, body: body, headers: headers)
     }
+    /// PATCH; returns the response.
 
     @discardableResult
     public func patch(_ path: String, query: Query = [:], body: Body? = nil, headers: [String: String] = [:]) async throws -> Response {
         try await send(.patch, path, query: query, body: body, headers: headers)
     }
 
+    /// PATCH; decodes the JSON response.
     public func patch<T: Decodable>(_ path: String, query: Query = [:], body: Body? = nil, headers: [String: String] = [:]) async throws -> T {
         try await send(.patch, path, query: query, body: body, headers: headers)
     }
+    /// DELETE; returns the response.
 
     @discardableResult
     public func delete(_ path: String, query: Query = [:], headers: [String: String] = [:]) async throws -> Response {
         try await send(.delete, path, query: query, headers: headers)
     }
 
+    /// DELETE; decodes the JSON response.
     public func delete<T: Decodable>(_ path: String, query: Query = [:], headers: [String: String] = [:]) async throws -> T {
         try await send(.delete, path, query: query, headers: headers)
     }

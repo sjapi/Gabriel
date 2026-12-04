@@ -7,16 +7,21 @@ import Foundation
 ///     let api = Gabriel(baseURL: URL(string: "https://api.example.com/v1")!)
 ///     let user: User = try await api.get("users/42")
 public final class Gabriel: @unchecked Sendable {
+    /// Settings of a client, fixed when it is created.
     public struct Configuration: Sendable {
         /// Prefix for relative paths: "https://api.example.com/v1".
         public var baseURL: URL?
         /// Sent with every request; per-call headers win.
         public var headers: [String: String] = [:]
+        /// Credentials added to every request; nil sends none.
         public var auth: Auth?
+        /// When failed requests are repeated; `.none` turns retries off.
         public var retry = Retry()
         /// Whole request, seconds; 0 means no limit.
         public var timeout: TimeInterval = 60
+        /// Decodes typed responses: ISO 8601 dates, keys as written.
         public var decoder: JSONDecoder = .gabriel
+        /// Encodes `.json` bodies: ISO 8601 dates, keys as written.
         public var encoder: JSONEncoder = .gabriel
         /// Last chance to change a request, after auth: signing, logging.
         public var onRequest: (@Sendable (inout Request) async throws -> Void)?
@@ -25,17 +30,22 @@ public final class Gabriel: @unchecked Sendable {
         /// nil sends over the network; set a closure to stub responses in tests.
         public var transport: Transport?
 
+        /// `User-Agent` header; nil sends "Gabriel/<version>".
         public var userAgent: String?
         /// PEM bundle that replaces the system trust store.
         public var caFile: String?
         /// "sha256//<base64>"; multiple pins separated by ";".
         public var pinnedPublicKey: String?
+        /// Seconds to set up a connection, including TLS.
         public var connectTimeout: TimeInterval = 15
+        /// Parallel connections to one host; more requests wait in line.
         public var maxConnectionsPerHost = 6
 
+        /// Defaults for everything; change fields afterwards.
         public init() {}
     }
 
+    /// The settings this client was created with.
     public let configuration: Configuration
     private let raw: OpaquePointer
     let refreshes = SingleFlight()
@@ -52,6 +62,7 @@ public final class Gabriel: @unchecked Sendable {
         self.init(configuration: configuration)
     }
 
+    /// Creates a client from complete settings.
     public init(configuration: Configuration) {
         self.configuration = configuration
         var config = gab_config_default()
@@ -109,32 +120,43 @@ public final class Gabriel: @unchecked Sendable {
 // MARK: - Request, response, error
 
 extension Gabriel {
+    /// One HTTP header line.
     public struct Header: Sendable, Equatable {
+        /// Header name, compared case-insensitively.
         public var name: String
+        /// Header value.
         public var value: String
 
+        /// Creates a header.
         public init(name: String, value: String) {
             self.name = name
             self.value = value
         }
     }
 
+    /// A request exactly as it goes on the wire.
     public struct Request: Sendable {
+        /// HTTP method.
         public var method: Method
+        /// Absolute http or https URL, query included.
         public var url: URL
+        /// Headers in the order they are sent.
         public var headers: [Header] = []
+        /// Request body; nil sends none.
         public var body: Data?
         /// Whole transfer, seconds; 0 means no limit.
         public var timeout: TimeInterval = 60
         /// 0 returns redirects instead of following them.
         public var maxRedirects: Int = 10
 
+        /// Creates a request with a 60 s timeout that follows up to 10 redirects.
         public init(method: Method = .get, url: URL, body: Data? = nil) {
             self.method = method
             self.url = url
             self.body = body
         }
 
+        /// Value of the last header with this name, ignoring case.
         public func value(forHeader name: String) -> String? {
             headers.last { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
         }
@@ -146,14 +168,19 @@ extension Gabriel {
         }
     }
 
+    /// Status, headers and body of a response, with its timing.
     public struct Response: Sendable {
+        /// Final status code, after redirects.
         public var status: Int
+        /// Headers of the final response, in the order received.
         public var headers: [Header]
+        /// Decoded body: gzip and other encodings already removed.
         public var body: Data
         /// Effective URL after redirects.
         public var url: URL?
         /// 10, 11, 20 or 30.
         public var httpVersion: Int
+        /// Timing and sizes of the transfer; zero for stubs.
         public var metrics: Metrics
 
         /// A response made by hand, for stub transports.
@@ -171,15 +198,20 @@ extension Gabriel {
             self.metrics = metrics
         }
 
+        /// Whether the status is in 200..<300.
         public var isSuccess: Bool { (200..<300).contains(status) }
+        /// The body as UTF-8 text.
         public var text: String { String(decoding: body, as: UTF8.self) }
 
+        /// Value of the first header with this name, ignoring case.
         public func value(forHeader name: String) -> String? { values(forHeader: name).first }
 
+        /// Values of every header with this name, ignoring case.
         public func values(forHeader name: String) -> [String] {
             headers.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }.map(\.value)
         }
 
+        /// Decodes the body as JSON.
         public func decode<T: Decodable>(_ type: T.Type = T.self, using decoder: JSONDecoder = .gabriel) throws -> T {
             try decoder.decode(type, from: body)
         }
@@ -199,15 +231,25 @@ extension Gabriel {
         }
     }
 
+    /// Where the time of a request went. Times are seconds since the start.
     public struct Metrics: Sendable {
+        /// DNS resolution done.
         public var nameLookup: TimeInterval
+        /// TCP connection established.
         public var connect: TimeInterval
+        /// TLS handshake done; 0 for plain HTTP.
         public var tlsHandshake: TimeInterval
+        /// First response byte received.
         public var firstByte: TimeInterval
+        /// Whole transfer finished.
         public var total: TimeInterval
+        /// Request body bytes sent.
         public var bytesSent: UInt64
+        /// Response body bytes received, after decoding.
         public var bytesReceived: UInt64
+        /// Redirects followed.
         public var redirects: Int
+        /// Whether an open connection was reused instead of opening a new one.
         public var reusedConnection: Bool
 
         static let zero = Metrics(nameLookup: 0, connect: 0, tlsHandshake: 0, firstByte: 0, total: 0,
@@ -218,15 +260,26 @@ extension Gabriel {
     /// of a status outside 200..<300; the rest are transport failures.
     /// Cancellation is reported as CancellationError.
     public struct Error: Swift.Error, Sendable, CustomStringConvertible {
+        /// What went wrong.
         public enum Kind: Sendable, Equatable {
+            /// `http`: the server answered with an error status, see ``Gabriel/Error/response``.
+            /// The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
+            /// (refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
+            /// `send`, `receive`, `protocolError` (malformed response), `invalidArgument` (bad URL)
+            /// and `internal`.
             case http, timeout, resolve, connect, tls, tooManyRedirects, send, receive, protocolError, invalidArgument, `internal`
         }
 
+        /// What went wrong.
         public var kind: Kind
+        /// Readable detail from the transport; empty for `.http`.
         public var message: String
+        /// The server's answer, for `.http` errors.
         public var response: Response?
+        /// Status of the response, for `.http` errors.
         public var status: Int? { response?.status }
 
+        /// Creates an error, for example in a stub transport.
         public init(_ kind: Kind, _ message: String = "", response: Response? = nil) {
             self.kind = kind
             self.message = message
