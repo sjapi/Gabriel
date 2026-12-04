@@ -1,0 +1,123 @@
+import Foundation
+import GabrielNet
+import Testing
+
+// The examples from Sources/GabrielNet/Gabriel.docc, compiled and run against
+// stubs, so the documentation cannot drift from the API. Keep them in sync.
+
+private struct User: Codable, Equatable {
+    var id: Int
+    var name: String
+}
+
+private struct NewUser: Encodable { var name: String }
+private struct APIProblem: Decodable { var message: String }
+
+private actor Session {
+    var accessToken = "old"
+    var refreshes = 0
+    func refresh() { refreshes += 1; accessToken = "new" }
+}
+
+private func json(_ text: String, status: Int = 200) -> Gabriel.Response {
+    Gabriel.Response(status: status, body: Data(text.utf8))
+}
+
+@Suite struct DocExampleTests {
+    let url = URL(string: "https://api.example.com/v1")!
+
+    @Test func overviewAndGettingStarted() async throws {
+        let seen = Recorder()
+        let api = Gabriel(baseURL: url) {
+            $0.headers = ["X-App-Version": "1.4"]
+            $0.timeout = 30
+            $0.transport = { request in
+                seen.add(request)
+                return json(#"[{"id":42,"name":"Anna"}]"#)
+            }
+        }
+        let found: [User] = try await api.get("users", query: ["q": "anna", "page": 2])
+        #expect(found == [User(id: 42, name: "Anna")])
+        #expect(seen.requests.last?.url.absoluteString == "https://api.example.com/v1/users?q=anna&page=2")
+        #expect(seen.requests.last?.value(forHeader: "X-App-Version") == "1.4")
+        #expect(seen.requests.last?.timeout == 30)
+
+        try await api.post("users", body: .json(NewUser(name: "Anna")))
+        try await api.post("login", body: .form(["user": "anna", "password": "secret"]))
+        try await api.post("photos", body: .multipart([
+            .text("title", "Cat"),
+            .init(name: "photo", data: Data([1]), filename: "cat.jpg", contentType: "image/jpeg"),
+        ]))
+        try await api.put("avatar", body: .data(Data([2]), contentType: "image/png"))
+        try await api.send("PROPFIND", "files")
+        #expect(seen.requests.map(\.method.rawValue).suffix(5) == ["POST", "POST", "POST", "PUT", "PROPFIND"])
+    }
+
+    @Test func snakeCase() async throws {
+        struct Profile: Codable, Equatable { var fullName: String }
+        let api = Gabriel(baseURL: url) {
+            $0.decoder.keyDecodingStrategy = .convertFromSnakeCase
+            $0.encoder.keyEncodingStrategy = .convertToSnakeCase
+            $0.transport = { request in Gabriel.Response(body: request.body ?? Data()) }
+        }
+        #expect(try await api.post("echo", body: .json(Profile(fullName: "Bo"))).text == #"{"full_name":"Bo"}"#)
+        let back: Profile = try await api.post("echo", body: .json(Profile(fullName: "Bo")))
+        #expect(back == Profile(fullName: "Bo"))
+    }
+
+    @Test func errorsAndRetries() async throws {
+        let api = Gabriel(baseURL: url) {
+            $0.retry = .none
+            $0.transport = { request in
+                request.url.path.hasSuffix("42") ? json("", status: 404) : json(#"{"message":"bad email"}"#, status: 422)
+            }
+        }
+        var shown: [String] = []
+        for path in ["users/42", "users/7"] {
+            do {
+                let _: User = try await api.get(path)
+            } catch let error as Gabriel.Error where error.status == 404 {
+                shown.append("not found")
+            } catch let error as Gabriel.Error where error.kind == .http {
+                let problem = try? error.decode(APIProblem.self)
+                shown.append(problem?.message ?? "\(error)")
+            }
+        }
+        #expect(shown == ["not found", "bad email"])
+        #expect(Gabriel.Retry(limit: 4, baseDelay: 0.5).limit == 4)
+    }
+
+    @Test func signingIn() async throws {
+        let session = Session()
+        let api = Gabriel(baseURL: url) {
+            $0.auth = .bearer(
+                token: { await session.accessToken },
+                refresh: { await session.refresh() }
+            )
+            $0.transport = { request in
+                request.value(forHeader: "Authorization") == "Bearer new" ? json("{}") : json("", status: 401)
+            }
+        }
+        try await api.get("me")
+        #expect(await session.refreshes == 1)
+    }
+
+    @Test func testingArticle() async throws {
+        let api = Gabriel(baseURL: URL(string: "https://api.example.com")!) {
+            $0.transport = { request in
+                switch request.url.path {
+                case "/users/42": Gabriel.Response(body: Data(#"{"id":42,"name":"Anna"}"#.utf8))
+                default: Gabriel.Response(status: 404)
+                }
+            }
+        }
+        let user: User = try await api.get("users/42")
+        #expect(user == User(id: 42, name: "Anna"))
+
+        let offline = Gabriel(baseURL: url) {
+            $0.retry = .none
+            $0.transport = { _ in throw Gabriel.Error(.timeout, "offline") }
+        }
+        await #expect { try await offline.get("x") } throws: { "\($0)" == "timeout: offline" }
+    }
+}
