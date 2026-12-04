@@ -8,9 +8,10 @@ final class TestServer {
     let raw: OpaquePointer
     let scheme: String
 
-    init(tls: Bool = false) {
+    /// `http2` (with `tls`) also offers HTTP/2 through ALPN.
+    init(tls: Bool = false, http2: Bool = false) {
         if tls {
-            raw = ts_server_start(Resources.path("server.pem"), Resources.path("server-key.pem"))
+            raw = ts_server_start_http2(Resources.path("server.pem"), Resources.path("server-key.pem"), http2)
             scheme = "https"
         } else {
             raw = ts_server_start(nil, nil)
@@ -55,8 +56,10 @@ final class Client {
     }
 
     /// Variant that keeps C strings alive while the config is used.
-    convenience init(caFile: String? = nil, pin: String? = nil, connectTimeout: Double = 0, userAgent: String? = nil) {
+    convenience init(caFile: String? = nil, pin: String? = nil, connectTimeout: Double = 0, userAgent: String? = nil,
+                     httpVersion: gab_http_version = GAB_HTTP_AUTOMATIC) {
         self.init { config in
+            config.http_version = httpVersion
             config.connect_timeout = connectTimeout
             config.ca_file = caFile.map { UnsafePointer(strdup($0)) }
             config.pinned_public_key = pin.map { UnsafePointer(strdup($0)) }

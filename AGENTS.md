@@ -13,7 +13,7 @@ An HTTP client for iOS and macOS: a C core on libcurl + OpenSSL + nghttp2
 | `Sources/CGabriel/` | C99 core. Public header `include/gabriel.h`, prefix `gab_` / `GAB_` |
 | `Sources/GabrielNet/` | Swift API. `Gabriel.swift`: client, Request, Response, Error, C bridge. `API.swift`: verbs, auth, retry, bodies |
 | `Sources/GabrielNet/Gabriel.docc/` | DocC articles |
-| `Tests/GabrielTestSupport/test_server.c` | in-process HTTP/HTTPS server every test talks to |
+| `Tests/GabrielTestSupport/test_server.c` | in-process HTTP/HTTPS server every test talks to; HTTP/2 over TLS with `ts_server_start_http2` |
 | `Tests/CGabrielTests/`, `Tests/GabrielNetTests/` | Swift Testing suites |
 | `Vendor/curl`, `Vendor/openssl`, `Vendor/nghttp2` | pinned submodules (`deps.lock`); never edit |
 | `Artifacts/` | built xcframeworks, gitignored |

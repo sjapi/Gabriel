@@ -5,7 +5,8 @@
 **Networking for iOS and macOS.** Named after the archangel who carried messages.
 
 A small, fully open-source HTTP client: a C API on top of
-libcurl and OpenSSL built from source, plus a thin Swift async/await layer.
+libcurl, OpenSSL and nghttp2 built from source, plus a thin Swift async/await layer.
+HTTPS uses HTTP/2 when the server offers it.
 
 | Layer | What |
 |---|---|
@@ -118,6 +119,9 @@ What happens on every call:
   for gzip, `Accept: application/json` for typed calls, then
   `$0.headers`, then per-call `headers:`.
 - **JSON.** ISO 8601 dates, with or without fractional seconds.
+- **HTTP/2.** HTTPS asks for HTTP/2 in the TLS handshake (ALPN) and falls back
+  to HTTP/1.1. `$0.httpVersion = .http1` always uses HTTP/1.1. Plain `http://`
+  uses HTTP/1.1.
 
 Hooks and tests:
 
@@ -150,7 +154,9 @@ gab_task task = gab_client_start(client, &request, &callbacks);
   across requests (tested: a new connection resumes the TLS session).
 - Responses are decompressed by libcurl; the body buffer is allocated once
   from `Content-Length`.
-- Up to 6 connections per host in parallel (`maxConnectionsPerHost`).
+- HTTP/2 when the server offers it: parallel requests to one host share one
+  connection (up to 100 streams), so there are fewer TCP and TLS handshakes.
+- Over HTTP/1.1, up to 6 connections per host in parallel (`maxConnectionsPerHost`).
 
 Measured against URLSession on a phone and in the simulator: [Benchmarks](Benchmarks/README.md).
 
@@ -159,7 +165,8 @@ Measured against URLSession on a phone and in the simulator: [Benchmarks](Benchm
 Tests run against an in-process HTTP/HTTPS server (`Tests/GabrielTestSupport`)
 with a test CA in `Tests/CGabrielTests/Fixtures`, grouped like Alamofire's and
 AsyncHTTPClient's suites: requests, responses, redirects, streaming, errors and
-timeouts, cancellation and lifetimes, concurrency and connection reuse, TLS.
+timeouts, cancellation and lifetimes, concurrency and connection reuse, TLS,
+HTTP/2. Over TLS the server can also speak HTTP/2 (nghttp2, ALPN "h2").
 
 ## License
 

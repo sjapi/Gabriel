@@ -39,10 +39,23 @@ public final class Gabriel: @unchecked Sendable {
         /// Seconds to set up a connection, including TLS.
         public var connectTimeout: TimeInterval = 15
         /// Parallel connections to one host; more requests wait in line.
+        /// Over HTTP/2, parallel requests share one connection.
         public var maxConnectionsPerHost = 6
+        /// HTTP/2 when the server offers it, or `.http1` to always use HTTP/1.1.
+        public var httpVersion: HTTPVersion = .automatic
 
         /// Defaults for everything; change fields afterwards.
         public init() {}
+    }
+
+    /// Which HTTP version a client asks for.
+    public enum HTTPVersion: Sendable, Equatable {
+        /// HTTP/2 over HTTPS when the server offers it, otherwise HTTP/1.1.
+        /// Plain `http://` URLs use HTTP/1.1.
+        case automatic
+        /// Always HTTP/1.1: for debugging, servers or proxies with broken
+        /// HTTP/2, and benchmarks.
+        case http1
     }
 
     /// The settings this client was created with.
@@ -68,6 +81,7 @@ public final class Gabriel: @unchecked Sendable {
         var config = gab_config_default()
         config.connect_timeout = configuration.connectTimeout
         config.max_connections_per_host = UInt32(max(1, configuration.maxConnectionsPerHost))
+        config.http_version = configuration.httpVersion == .http1 ? GAB_HTTP_1_1 : GAB_HTTP_AUTOMATIC
         // the C client copies the strings
         raw = withOptionalCString(configuration.userAgent) { agent in
             withOptionalCString(configuration.caFile) { ca in

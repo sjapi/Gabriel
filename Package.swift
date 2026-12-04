@@ -26,10 +26,10 @@ let package = Package(
         ),
         // Swift async/await layer over the C API.
         .target(name: "GabrielNet", dependencies: ["CGabriel"]),
-        // In-process HTTP/HTTPS server used only by the tests.
-        .target(name: "GabrielTestSupport", dependencies: ["COpenSSL"], path: "Tests/GabrielTestSupport",
+        // In-process HTTP/HTTPS (and HTTP/2) server used only by the tests.
+        .target(name: "GabrielTestSupport", dependencies: ["COpenSSL", "CNghttp2"], path: "Tests/GabrielTestSupport",
                 linkerSettings: [.linkedLibrary("z")]),
-        .testTarget(name: "CGabrielTests", dependencies: ["CGabriel", "GabrielTestSupport"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "CGabrielTests", dependencies: ["CGabriel", "GabrielNet", "GabrielTestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "GabrielNetTests", dependencies: ["GabrielNet", "GabrielTestSupport"]),
     ],
     cLanguageStandard: .c11

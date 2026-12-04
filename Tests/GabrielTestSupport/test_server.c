@@ -1,8 +1,10 @@
 #include "test_server.h"
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <nghttp2/nghttp2.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <pthread.h>
@@ -39,6 +41,9 @@ typedef struct conn {
     SSL *ssl;
     char *buf;
     size_t len, cap;
+    bool capture;                  /* HTTP/2: conn_write collects the HTTP/1.1 response in out */
+    char *out;
+    size_t out_len, out_cap;
 } conn;
 
 /* ---- I/O ---------------------------------------------------------------- */
@@ -52,7 +57,21 @@ static long conn_read(conn *c, void *p, size_t n) {
     return r > 0 ? r : -1;
 }
 
+static void append(char **buf, size_t *len, size_t *cap, const void *p, size_t n) {
+    if (*len + n + 1 > *cap) {
+        while (*len + n + 1 > *cap) *cap = *cap ? *cap * 2 : 1024;
+        *buf = realloc(*buf, *cap);
+    }
+    memcpy(*buf + *len, p, n);
+    *len += n;
+    (*buf)[*len] = 0;
+}
+
 static bool conn_write(conn *c, const void *p, size_t n) {
+    if (c->capture) {
+        append(&c->out, &c->out_len, &c->out_cap, p, n);
+        return true;
+    }
     const char *s = p;
     while (n) {
         long w;
@@ -285,6 +304,176 @@ static void serve(conn *c) {
     }
 }
 
+/* ---- HTTP/2 --------------------------------------------------------------- */
+
+/* Each HTTP/2 stream is served by the same routes: handle() writes an HTTP/1.1
+ * response into a buffer, which is then sent as HTTP/2 headers and data.
+ * Streams are handled one after another on the connection's thread, so
+ * /delay blocks the other streams and /stream arrives in one piece. */
+
+typedef struct h2_stream {
+    char method[16], path[512];
+    char *headers, *body, *out;    /* request header lines, request body, response body */
+    size_t headers_len, headers_cap, body_len, body_cap, out_len, out_cap, sent;
+} h2_stream;
+
+static void h2_stream_free(h2_stream *st) {
+    free(st->headers);
+    free(st->body);
+    free(st->out);
+    free(st);
+}
+
+static nghttp2_ssize h2_send(nghttp2_session *session, const uint8_t *data, size_t length, int flags, void *user) {
+    (void)session, (void)flags;
+    return conn_write(user, data, length) ? (nghttp2_ssize)length : NGHTTP2_ERR_CALLBACK_FAILURE;
+}
+
+static int h2_begin_headers(nghttp2_session *session, const nghttp2_frame *frame, void *user) {
+    (void)user;
+    if (frame->hd.type != NGHTTP2_HEADERS || frame->headers.cat != NGHTTP2_HCAT_REQUEST) return 0;
+    h2_stream *st = calloc(1, sizeof *st);
+    append(&st->headers, &st->headers_len, &st->headers_cap, "", 0);
+    nghttp2_session_set_stream_user_data(session, frame->hd.stream_id, st);
+    return 0;
+}
+
+static int h2_header(nghttp2_session *session, const nghttp2_frame *frame, const uint8_t *name, size_t namelen,
+                     const uint8_t *value, size_t valuelen, uint8_t flags, void *user) {
+    (void)flags, (void)user;
+    h2_stream *st = nghttp2_session_get_stream_user_data(session, frame->hd.stream_id);
+    if (!st) return 0;
+    if (namelen == 7 && !memcmp(name, ":method", 7)) {
+        snprintf(st->method, sizeof st->method, "%.*s", (int)valuelen, value);
+    } else if (namelen == 5 && !memcmp(name, ":path", 5)) {
+        snprintf(st->path, sizeof st->path, "%.*s", (int)valuelen, value);
+    } else if (namelen && name[0] != ':') {
+        append(&st->headers, &st->headers_len, &st->headers_cap, name, namelen);
+        append(&st->headers, &st->headers_len, &st->headers_cap, ": ", 2);
+        append(&st->headers, &st->headers_len, &st->headers_cap, value, valuelen);
+        append(&st->headers, &st->headers_len, &st->headers_cap, "\r\n", 2);
+    }
+    return 0;
+}
+
+static int h2_data(nghttp2_session *session, uint8_t flags, int32_t stream_id, const uint8_t *data, size_t len,
+                   void *user) {
+    (void)flags, (void)user;
+    h2_stream *st = nghttp2_session_get_stream_user_data(session, stream_id);
+    if (st) append(&st->body, &st->body_len, &st->body_cap, data, len);
+    return 0;
+}
+
+static nghttp2_ssize h2_read_body(nghttp2_session *session, int32_t stream_id, uint8_t *buf, size_t length,
+                                  uint32_t *flags, nghttp2_data_source *source, void *user) {
+    (void)session, (void)stream_id, (void)user;
+    h2_stream *st = source->ptr;
+    size_t n = st->out_len - st->sent < length ? st->out_len - st->sent : length;
+    memcpy(buf, st->out + st->sent, n);
+    st->sent += n;
+    if (st->sent == st->out_len) *flags |= NGHTTP2_DATA_FLAG_EOF;
+    return (nghttp2_ssize)n;
+}
+
+/* Turns the captured HTTP/1.1 response into an HTTP/2 response. */
+static int h2_respond(nghttp2_session *session, int32_t stream_id, h2_stream *st, const char *raw, size_t raw_len) {
+    int status = 0;
+    const char *end = raw_len ? strstr(raw, "\r\n\r\n") : NULL;
+    if (!end || sscanf(raw, "HTTP/1.1 %d", &status) != 1)
+        return nghttp2_submit_rst_stream(session, NGHTTP2_FLAG_NONE, stream_id, NGHTTP2_INTERNAL_ERROR);
+
+    char status_text[8], names[32][64];
+    snprintf(status_text, sizeof status_text, "%d", status);
+    nghttp2_nv nva[33];
+    size_t count = 0;
+    nva[count++] = (nghttp2_nv){(uint8_t *)":status", (uint8_t *)status_text, 7, strlen(status_text),
+                                NGHTTP2_NV_FLAG_NONE};
+    bool chunked = false;
+    for (const char *line = strstr(raw, "\r\n") + 2; line < end && count < 33;) {
+        const char *eol = strstr(line, "\r\n"), *colon = memchr(line, ':', (size_t)(eol - line));
+        if (colon && colon - line < 64) {
+            size_t nl = (size_t)(colon - line);
+            const char *v = colon + 1;
+            while (*v == ' ') v++;
+            for (size_t i = 0; i < nl; i++) names[count][i] = (char)tolower((unsigned char)line[i]);
+            names[count][nl] = 0;
+            if (!strcmp(names[count], "transfer-encoding")) chunked = true;
+            /* connection-specific headers are not allowed in HTTP/2 */
+            if (strcmp(names[count], "connection") && strcmp(names[count], "transfer-encoding") &&
+                strcmp(names[count], "keep-alive")) {
+                nva[count] = (nghttp2_nv){(uint8_t *)names[count], (uint8_t *)v, nl, (size_t)(eol - v),
+                                          NGHTTP2_NV_FLAG_NONE};
+                count++;
+            }
+        }
+        line = eol + 2;
+    }
+
+    const char *body = end + 4, *stop = raw + raw_len;
+    if (chunked) {
+        while (body < stop) {
+            unsigned long n = strtoul(body, NULL, 16);
+            const char *data = strstr(body, "\r\n");
+            if (!n || !data) break;
+            append(&st->out, &st->out_len, &st->out_cap, data + 2, n);
+            body = data + 2 + n + 2;
+        }
+    } else {
+        append(&st->out, &st->out_len, &st->out_cap, body, (size_t)(stop - body));
+    }
+    nghttp2_data_provider2 provider = {.source.ptr = st, .read_callback = h2_read_body};
+    return nghttp2_submit_response2(session, stream_id, nva, count, st->out_len ? &provider : NULL);
+}
+
+static int h2_frame(nghttp2_session *session, const nghttp2_frame *frame, void *user) {
+    conn *c = user;
+    if ((frame->hd.type != NGHTTP2_HEADERS && frame->hd.type != NGHTTP2_DATA) ||
+        !(frame->hd.flags & NGHTTP2_FLAG_END_STREAM))
+        return 0;
+    h2_stream *st = nghttp2_session_get_stream_user_data(session, frame->hd.stream_id);
+    if (!st) return 0;
+    c->capture = true;
+    c->out_len = 0;
+    handle(c, st->method, st->path, st->headers, st->body ? st->body : "", st->body_len);
+    c->capture = false;
+    return h2_respond(session, frame->hd.stream_id, st, c->out, c->out_len) == 0 ? 0 : NGHTTP2_ERR_CALLBACK_FAILURE;
+}
+
+static int h2_close(nghttp2_session *session, int32_t stream_id, uint32_t error, void *user) {
+    (void)error, (void)user;
+    h2_stream *st = nghttp2_session_get_stream_user_data(session, stream_id);
+    if (st) {
+        nghttp2_session_set_stream_user_data(session, stream_id, NULL);
+        h2_stream_free(st);
+    }
+    return 0;
+}
+
+/* Serves one HTTP/2 connection until the peer closes it. */
+static void serve_h2(conn *c) {
+    nghttp2_session_callbacks *cb;
+    nghttp2_session_callbacks_new(&cb);
+    nghttp2_session_callbacks_set_send_callback2(cb, h2_send);
+    nghttp2_session_callbacks_set_on_begin_headers_callback(cb, h2_begin_headers);
+    nghttp2_session_callbacks_set_on_header_callback(cb, h2_header);
+    nghttp2_session_callbacks_set_on_data_chunk_recv_callback(cb, h2_data);
+    nghttp2_session_callbacks_set_on_frame_recv_callback(cb, h2_frame);
+    nghttp2_session_callbacks_set_on_stream_close_callback(cb, h2_close);
+    nghttp2_session *session;
+    nghttp2_session_server_new(&session, cb, c);
+    nghttp2_session_callbacks_del(cb);
+
+    nghttp2_settings_entry settings = {NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, 100};
+    nghttp2_submit_settings(session, NGHTTP2_FLAG_NONE, &settings, 1);
+    uint8_t buf[16384];
+    while (nghttp2_session_send(session) == 0 &&
+           (nghttp2_session_want_read(session) || nghttp2_session_want_write(session))) {
+        long n = conn_read(c, buf, sizeof buf);
+        if (n <= 0 || nghttp2_session_mem_recv2(session, buf, (size_t)n) < 0) break;
+    }
+    nghttp2_session_del(session);
+}
+
 static void *conn_main(void *arg) {
     conn *c = arg;
     ts_server *s = c->server;
@@ -293,7 +482,11 @@ static void *conn_main(void *arg) {
         SSL_set_fd(c->ssl, c->fd);
         if (SSL_accept(c->ssl) == 1) {
             if (SSL_session_reused(c->ssl)) atomic_fetch_add(&s->resumed, 1);
-            serve(c);
+            const unsigned char *alpn = NULL;
+            unsigned alpn_len = 0;
+            SSL_get0_alpn_selected(c->ssl, &alpn, &alpn_len);
+            if (alpn_len == 2 && !memcmp(alpn, "h2", 2)) serve_h2(c);
+            else serve(c);
         }
         SSL_shutdown(c->ssl);
         SSL_free(c->ssl);
@@ -311,6 +504,7 @@ static void *conn_main(void *arg) {
     pthread_cond_broadcast(&s->idle);
     pthread_mutex_unlock(&s->lock);
     free(c->buf);
+    free(c->out);
     free(c);
     return NULL;
 }
@@ -345,7 +539,24 @@ static void *accept_main(void *arg) {
     return NULL;
 }
 
+/* Picks "h2" when the client offers it, otherwise "http/1.1". */
+static int select_alpn(SSL *ssl, const unsigned char **out, unsigned char *out_len, const unsigned char *in,
+                       unsigned int in_len, void *arg) {
+    (void)ssl, (void)arg;
+    static const unsigned char protocols[] = "\x02h2\x08http/1.1";
+    unsigned char *selected = NULL;
+    if (SSL_select_next_proto(&selected, out_len, protocols, sizeof protocols - 1, in, in_len) !=
+        OPENSSL_NPN_NEGOTIATED)
+        return SSL_TLSEXT_ERR_NOACK;
+    *out = selected;
+    return SSL_TLSEXT_ERR_OK;
+}
+
 ts_server *ts_server_start(const char *cert_file, const char *key_file) {
+    return ts_server_start_http2(cert_file, key_file, false);
+}
+
+ts_server *ts_server_start_http2(const char *cert_file, const char *key_file, bool http2) {
     ts_server *s = calloc(1, sizeof *s);
     pthread_mutex_init(&s->lock, NULL);
     pthread_cond_init(&s->idle, NULL);
@@ -359,6 +570,7 @@ ts_server *ts_server_start(const char *cert_file, const char *key_file) {
             free(s);
             return NULL;
         }
+        if (http2) SSL_CTX_set_alpn_select_cb(s->tls, select_alpn, NULL);
     }
 
     s->listen_fd = socket(AF_INET, SOCK_STREAM, 0);

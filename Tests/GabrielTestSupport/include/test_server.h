@@ -1,6 +1,6 @@
 /*
- * In-process HTTP/1.1 test server (HTTP or HTTPS) for Gabriel tests.
- * Listens on 127.0.0.1 on a random port. Routes:
+ * In-process HTTP/1.1 test server (HTTP or HTTPS) for Gabriel tests, with an
+ * optional HTTP/2 mode over TLS. Listens on 127.0.0.1 on a random port. Routes:
  *
  *   /get               200, body "GET /get"
  *   /method            body is the request method
@@ -23,12 +23,16 @@
 #ifndef GABRIEL_TEST_SERVER_H
 #define GABRIEL_TEST_SERVER_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct ts_server ts_server;
 
 /* Both NULL: plain HTTP. Otherwise PEM certificate chain and private key. */
 ts_server *ts_server_start(const char *cert_file, const char *key_file);
+/* Like ts_server_start; with http2 and TLS it also offers "h2" through ALPN and
+ * serves the same routes over HTTP/2 (one stream at a time per connection). */
+ts_server *ts_server_start_http2(const char *cert_file, const char *key_file, bool http2);
 uint16_t ts_server_port(const ts_server *server);
 /* TCP connections accepted so far. */
 uint32_t ts_server_connections(const ts_server *server);

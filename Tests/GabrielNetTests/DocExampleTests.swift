@@ -65,6 +65,14 @@ private func json(_ text: String, status: Int = 200) -> Gabriel.Response {
         #expect(back == Profile(fullName: "Bo"))
     }
 
+    @Test func http2() {
+        let api = Gabriel(baseURL: url) {
+            $0.httpVersion = .http1
+        }
+        #expect(api.configuration.httpVersion == .http1)
+        #expect(Gabriel(baseURL: url).configuration.httpVersion == .automatic)
+    }
+
     @Test func errorsAndRetries() async throws {
         let api = Gabriel(baseURL: url) {
             $0.retry = .none
