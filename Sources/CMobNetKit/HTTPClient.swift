@@ -1,4 +1,4 @@
-import CUINet
+import CMobNet
 import Foundation
 
 public struct HTTPHeader: Sendable, Equatable {
@@ -72,7 +72,7 @@ public struct NetworkError: Error, Sendable, Equatable {
     public var message: String
 }
 
-/// An HTTP client backed by CUINet (libcurl + OpenSSL). Thread safe.
+/// An HTTP client backed by CMobNet (libcurl + OpenSSL). Thread safe.
 public final class HTTPClient: @unchecked Sendable {
     public struct Configuration: Sendable {
         public var userAgent: String?

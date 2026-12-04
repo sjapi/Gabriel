@@ -1,4 +1,4 @@
-import CUINet
+import CMobNet
 import Foundation
 import Testing
 

@@ -3,18 +3,18 @@ import PackageDescription
 
 // curl and OpenSSL are built from Vendor/ by scripts/build-deps.sh.
 let package = Package(
-    name: "CUINet",
+    name: "CMobNet",
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [
-        .library(name: "CUINet", targets: ["CUINet"]),
-        .library(name: "CUINetKit", targets: ["CUINetKit"]),
+        .library(name: "CMobNet", targets: ["CMobNet"]),
+        .library(name: "CMobNetKit", targets: ["CMobNetKit"]),
     ],
     targets: [
         .binaryTarget(name: "CCurl", path: "Artifacts/CCurl.xcframework"),
         .binaryTarget(name: "COpenSSL", path: "Artifacts/COpenSSL.xcframework"),
         // C API: one network thread driving libcurl's multi interface.
         .target(
-            name: "CUINet",
+            name: "CMobNet",
             dependencies: ["CCurl", "COpenSSL"],
             linkerSettings: [
                 .linkedLibrary("z"),
@@ -24,12 +24,12 @@ let package = Package(
             ]
         ),
         // Swift async/await layer over the C API.
-        .target(name: "CUINetKit", dependencies: ["CUINet"]),
+        .target(name: "CMobNetKit", dependencies: ["CMobNet"]),
         // In-process HTTP/HTTPS server used only by the tests.
-        .target(name: "CUINetTestSupport", dependencies: ["COpenSSL"], path: "Tests/CUINetTestSupport",
+        .target(name: "CMobNetTestSupport", dependencies: ["COpenSSL"], path: "Tests/CMobNetTestSupport",
                 linkerSettings: [.linkedLibrary("z")]),
-        .testTarget(name: "CUINetTests", dependencies: ["CUINet", "CUINetTestSupport"], resources: [.copy("Fixtures")]),
-        .testTarget(name: "CUINetKitTests", dependencies: ["CUINetKit", "CUINetTestSupport"]),
+        .testTarget(name: "CMobNetTests", dependencies: ["CMobNet", "CMobNetTestSupport"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "CMobNetKitTests", dependencies: ["CMobNetKit", "CMobNetTestSupport"]),
     ],
     cLanguageStandard: .c11
 )

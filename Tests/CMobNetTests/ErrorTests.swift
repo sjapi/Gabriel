@@ -1,4 +1,4 @@
-import CUINet
+import CMobNet
 import Foundation
 import Testing
 
@@ -68,7 +68,7 @@ import Testing
 
     @Test func versionNamesTheStack() {
         let version = String(cString: cn_version())
-        #expect(version.hasPrefix("CUINet/"))
+        #expect(version.hasPrefix("CMobNet/"))
         #expect(version.contains("libcurl/"))
         #expect(version.contains("OpenSSL/"))
     }

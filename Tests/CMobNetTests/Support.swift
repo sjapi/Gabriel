@@ -1,5 +1,5 @@
-import CUINet
-import CUINetTestSupport
+import CMobNet
+import CMobNetTestSupport
 import Foundation
 import Testing
 
@@ -188,7 +188,7 @@ final class Recorder: @unchecked Sendable {
 /// The byte pattern served by /bytes/<n>.
 func pattern(_ n: Int) -> Data { Data((0..<n).map { UInt8(($0 * 31) % 251) }) }
 
-let liveTestsEnabled = ProcessInfo.processInfo.environment["CUINET_OFFLINE"] == nil
+let liveTestsEnabled = ProcessInfo.processInfo.environment["CMOBNET_OFFLINE"] == nil
 
 /// Counts callbacks that run while another callback of the same client is running.
 final class OverlapMonitor: @unchecked Sendable {

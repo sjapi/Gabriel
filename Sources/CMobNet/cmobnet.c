@@ -1,11 +1,11 @@
 /*
- * CUINet implementation: one network thread per client drives all transfers
+ * CMobNet implementation: one network thread per client drives all transfers
  * through libcurl's multi interface (curl_multi_perform + curl_multi_poll).
  * Other threads only touch the client under `lock`: they queue new transfers
  * and cancellation requests, then wake the network thread with
  * curl_multi_wakeup.
  */
-#include "cuinet.h"
+#include "cmobnet.h"
 
 #include <curl/curl.h>
 #include <pthread.h>
@@ -86,7 +86,7 @@ static char version_string[256];
 
 static void global_init(void) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
-    snprintf(version_string, sizeof version_string, "CUINet/%s %s", CN_VERSION, curl_version());
+    snprintf(version_string, sizeof version_string, "CMobNet/%s %s", CN_VERSION, curl_version());
 }
 
 const char *cn_version(void) {
@@ -426,7 +426,7 @@ cn_client *cn_client_create(const cn_config *config) {
         return NULL;
     }
     char agent[64];
-    snprintf(agent, sizeof agent, "CUINet/%s", CN_VERSION);
+    snprintf(agent, sizeof agent, "CMobNet/%s", CN_VERSION);
     c->user_agent = strdup(cfg.user_agent ? cfg.user_agent : agent);
     c->ca_file = dup_or_null(cfg.ca_file);
     c->pin = dup_or_null(cfg.pinned_public_key);

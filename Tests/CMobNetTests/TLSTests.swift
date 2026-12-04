@@ -1,4 +1,4 @@
-import CUINet
+import CMobNet
 import Foundation
 import Testing
 
@@ -37,7 +37,7 @@ import Testing
         #expect(client.fetch(url).error == CN_ERR_TLS)
     }
 
-    @Test(.enabled(if: liveTestsEnabled, "set CUINET_OFFLINE=1 to skip"))
+    @Test(.enabled(if: liveTestsEnabled, "set CMOBNET_OFFLINE=1 to skip"))
     func systemTrustStoreVerifiesARealSite() {
         let client = Client()
         let r = client.fetch("https://example.com/", timeout: 20)

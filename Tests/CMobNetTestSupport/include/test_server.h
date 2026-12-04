@@ -1,5 +1,5 @@
 /*
- * In-process HTTP/1.1 test server (HTTP or HTTPS) for CUINet tests.
+ * In-process HTTP/1.1 test server (HTTP or HTTPS) for CMobNet tests.
  * Listens on 127.0.0.1 on a random port. Routes:
  *
  *   /get               200, body "GET /get"
@@ -15,8 +15,8 @@
  *   /gzip              gzip-encoded "hello gzip " x 100
  *   /close             "ok" with Connection: close
  */
-#ifndef CUINET_TEST_SERVER_H
-#define CUINET_TEST_SERVER_H
+#ifndef CMOBNET_TEST_SERVER_H
+#define CMOBNET_TEST_SERVER_H
 
 #include <stdint.h>
 

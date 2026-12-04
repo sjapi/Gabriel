@@ -1,5 +1,5 @@
 /*
- * CUINet — a small HTTP client in C on top of libcurl and OpenSSL.
+ * CMobNet — a small HTTP client in C on top of libcurl and OpenSSL.
  *
  * A client owns one network thread that drives every transfer with the
  * libcurl multi interface. Requests can be started and cancelled from any
@@ -14,8 +14,8 @@
  * trust store (Apple SecTrust on iOS and macOS). Setting cn_config.ca_file
  * replaces the system store with that PEM bundle.
  */
-#ifndef CUINET_H
-#define CUINET_H
+#ifndef CMOBNET_H
+#define CMOBNET_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -53,7 +53,7 @@ typedef struct cn_header {
 /* ---- client ------------------------------------------------------------- */
 
 typedef struct cn_config {
-    const char *user_agent;          /* NULL: "CUINet/<version>" */
+    const char *user_agent;          /* NULL: "CMobNet/<version>" */
     const char *ca_file;             /* PEM bundle replacing the system trust store, or NULL */
     const char *pinned_public_key;   /* "sha256//<base64>[;sha256//...]" or NULL */
     double connect_timeout;          /* seconds; 0: 15 */
@@ -127,11 +127,11 @@ bool cn_client_cancel(cn_client *client, cn_task task);
 
 const char *cn_error_name(cn_error error);
 
-/* "CUINet/0.1.0 libcurl/x.y.z OpenSSL/x.y.z ..." */
+/* "CMobNet/0.1.0 libcurl/x.y.z OpenSSL/x.y.z ..." */
 const char *cn_version(void);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* CUINET_H */
+#endif /* CMOBNET_H */

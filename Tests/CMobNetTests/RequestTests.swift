@@ -1,4 +1,4 @@
-import CUINet
+import CMobNet
 import Foundation
 import Testing
 
@@ -32,9 +32,9 @@ import Testing
         #expect(r.text.contains("Accept: text/plain"))
     }
 
-    @Test func defaultUserAgentIdentifiesCUINet() {
+    @Test func defaultUserAgentIdentifiesCMobNet() {
         let r = client.fetch(server.url("/headers"))
-        #expect(r.text.contains("User-Agent: CUINet/"))
+        #expect(r.text.contains("User-Agent: CMobNet/"))
     }
 
     @Test func customUserAgent() {

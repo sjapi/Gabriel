@@ -1,11 +1,11 @@
-# CUINet
+# CMobNet
 
 A small, fully open-source HTTP client for iOS and macOS: a C API on top of
 libcurl and OpenSSL built from source, plus a thin Swift async/await layer.
 
 ```
-CUINetKit (Swift)   HTTPClient.data(for:) / stream(for:)
-CUINet (C)          cuinet.h — one network thread, libcurl multi interface
+CMobNetKit (Swift)   HTTPClient.data(for:) / stream(for:)
+CMobNet (C)          cmobnet.h — one network thread, libcurl multi interface
 CCurl, COpenSSL     xcframeworks built from Vendor/curl and Vendor/openssl
 ```
 
@@ -15,9 +15,9 @@ unless a CA file is configured. Certificate pinning is supported.
 ## Setup
 
 ```sh
-git submodule update --init --depth 1 Packages/CUINet/Vendor/curl Packages/CUINet/Vendor/openssl
+git submodule update --init --depth 1 Packages/CMobNet/Vendor/curl Packages/CMobNet/Vendor/openssl
 brew install cmake
-Packages/CUINet/scripts/build-deps.sh      # writes Artifacts/*.xcframework
+Packages/CMobNet/scripts/build-deps.sh      # writes Artifacts/*.xcframework
 ```
 
 ## Updating curl and OpenSSL
@@ -25,8 +25,8 @@ Packages/CUINet/scripts/build-deps.sh      # writes Artifacts/*.xcframework
 ```sh
 scripts/update-deps.sh     # pins both submodules to the latest GitHub release tags, writes deps.lock
 scripts/build-deps.sh      # rebuilds the xcframeworks
-swift test                 # host tests (set CUINET_OFFLINE=1 to skip the live TLS test)
-xcodebuild test -scheme CUINet-Package -destination 'platform=iOS Simulator,name=iPhone 17'
+swift test                 # host tests (set CMOBNET_OFFLINE=1 to skip the live TLS test)
+xcodebuild test -scheme CMobNet-Package -destination 'platform=iOS Simulator,name=iPhone 17'
 git add Vendor deps.lock && git commit
 ```
 
@@ -47,7 +47,7 @@ cn_task task = cn_client_start(client, &request, &callbacks);
 
 ## Tests
 
-Tests run against an in-process HTTP/HTTPS server (`Tests/CUINetTestSupport`)
-with a test CA in `Tests/CUINetTests/Fixtures`, grouped like Alamofire's and
+Tests run against an in-process HTTP/HTTPS server (`Tests/CMobNetTestSupport`)
+with a test CA in `Tests/CMobNetTests/Fixtures`, grouped like Alamofire's and
 AsyncHTTPClient's suites: requests, responses, redirects, streaming, errors and
 timeouts, cancellation and lifetimes, concurrency and connection reuse, TLS.

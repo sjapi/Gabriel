@@ -1,4 +1,4 @@
-import CUINet
+import CMobNet
 import Testing
 
 @Suite struct RedirectTests {
