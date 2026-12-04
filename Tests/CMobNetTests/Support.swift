@@ -22,6 +22,7 @@ final class TestServer {
 
     var port: UInt16 { ts_server_port(raw) }
     var connections: UInt32 { ts_server_connections(raw) }
+    var resumedSessions: UInt32 { ts_server_resumed_sessions(raw) }
 
     /// TLS tests use "localhost" so the certificate's name matches.
     func url(_ path: String) -> String {

@@ -27,6 +27,8 @@ ts_server *ts_server_start(const char *cert_file, const char *key_file);
 uint16_t ts_server_port(const ts_server *server);
 /* TCP connections accepted so far. */
 uint32_t ts_server_connections(const ts_server *server);
+/* TLS connections that resumed an earlier session. */
+uint32_t ts_server_resumed_sessions(const ts_server *server);
 void ts_server_stop(ts_server *server);
 
 #endif

@@ -25,6 +25,7 @@ struct ts_server {
     pthread_t acceptor;
     atomic_bool stopping;
     atomic_uint accepted;
+    atomic_uint resumed;
     pthread_mutex_t lock;
     pthread_cond_t idle;
     int fds[MAX_CONNS];
@@ -260,7 +261,10 @@ static void *conn_main(void *arg) {
     if (s->tls) {
         c->ssl = SSL_new(s->tls);
         SSL_set_fd(c->ssl, c->fd);
-        if (SSL_accept(c->ssl) == 1) serve(c);
+        if (SSL_accept(c->ssl) == 1) {
+            if (SSL_session_reused(c->ssl)) atomic_fetch_add(&s->resumed, 1);
+            serve(c);
+        }
         SSL_shutdown(c->ssl);
         SSL_free(c->ssl);
     } else {
@@ -347,6 +351,7 @@ ts_server *ts_server_start(const char *cert_file, const char *key_file) {
 uint16_t ts_server_port(const ts_server *s) { return s->port; }
 
 uint32_t ts_server_connections(const ts_server *s) { return atomic_load(&((ts_server *)s)->accepted); }
+uint32_t ts_server_resumed_sessions(const ts_server *s) { return atomic_load(&((ts_server *)s)->resumed); }
 
 void ts_server_stop(ts_server *s) {
     if (!s) return;

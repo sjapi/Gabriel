@@ -37,6 +37,13 @@ import Testing
         #expect(client.fetch(url).error == CN_ERR_TLS)
     }
 
+    @Test func newConnectionsResumeTheTLSSession() {
+        let client = Client(caFile: Resources.path("test-ca.pem"))
+        for _ in 0..<3 { #expect(client.fetch(server.url("/close")).error == CN_OK) }
+        #expect(server.connections == 3)
+        #expect(server.resumedSessions == 2)
+    }
+
     @Test(.enabled(if: liveTestsEnabled, "set CMOBNET_OFFLINE=1 to skip"))
     func systemTrustStoreVerifiesARealSite() {
         let client = Client()
