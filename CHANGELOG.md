@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to Gabriel are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Tags have no "v"
+prefix: `0.1.0`.
+
+While the version is 0.x, the public API can still change: a breaking change
+bumps the minor version (0.1.0 to 0.2.0), and everything else bumps the patch
+version (0.1.0 to 0.1.1). Depend on `.upToNextMinor(from: "0.1.0")` to get
+fixes without breaking changes.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-07
+
+First release.
+
+### Added
+
+- C99 core (`CGabriel`, `gabriel.h`): one network thread driving the libcurl
+  multi interface, with timing for every phase of a request and public-key
+  pinning. curl, OpenSSL and nghttp2 are built from pinned sources (`deps.lock`).
+- Swift API (`GabrielNet`): async/await verbs, typed JSON, auth with token
+  refresh, retries with backoff, form and multipart bodies, downloads and
+  streaming.
+- HTTP/2 over TLS (ALPN) with parallel requests multiplexed on one connection.
+- WebSockets in the C and Swift APIs.
+- TLS certificates checked with the system trust store (Apple SecTrust).
+- OpenSSL, curl and nghttp2 symbols are hidden, so an app does not export them.
+- Prebuilt xcframeworks on the GitHub release: adding the package needs no build
+  step. iOS device (arm64), iOS simulator (arm64, x86_64) and macOS (arm64, x86_64).
+- Privacy manifest (`PrivacyInfo.xcprivacy`).
+- Documentation at https://sjapi.github.io/Gabriel/ and benchmarks against
+  URLSession in [Benchmarks](Benchmarks/README.md).
+
+[Unreleased]: https://github.com/sjapi/Gabriel/compare/0.1.0...HEAD
+[0.1.0]: https://github.com/sjapi/Gabriel/releases/tag/0.1.0

@@ -14,7 +14,7 @@ HTTPS uses HTTP/2 when the server offers it.
 |---|---|
 | `GabrielNet` (Swift) | `import GabrielNet`, then `Gabriel(baseURL:)` with `get`, `post`, `download`, … |
 | `CGabriel` (C) | `gabriel.h`, `gab_*`: one network thread driving the libcurl multi interface |
-| `CCurl`, `COpenSSL`, `CNghttp2` | xcframeworks built from `Vendor/curl`, `Vendor/openssl` and `Vendor/nghttp2` |
+| `CCurl`, `COpenSSL`, `CNghttp2` | xcframeworks built from `Vendor/curl`, `Vendor/openssl` and `Vendor/nghttp2`, prebuilt on each release |
 
 TLS certificates are verified with the system trust store (Apple SecTrust)
 unless a CA file is configured. Certificate pinning is supported.
@@ -66,13 +66,34 @@ networking stack, so it gets none of the system's networking policy:
 - **Export compliance.** The App Store asks about encryption. Standard HTTPS
   usually qualifies for the exemption.
 
-## Setup
+## Installation
+
+In Xcode: File > Add Package Dependencies, `https://github.com/sjapi/Gabriel`.
+In `Package.swift`:
+
+```swift
+.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.1.0")),
+// target dependency
+.product(name: "GabrielNet", package: "Gabriel"),   // or "CGabriel" for the C API
+```
+
+curl, OpenSSL and nghttp2 come prebuilt as xcframeworks attached to the
+release (iOS 17+, macOS 14+; arm64, and x86_64 for the simulator and macOS),
+so there is no build step. While the version is 0.x, a breaking change bumps
+the minor version: see [CHANGELOG.md](CHANGELOG.md).
+
+## Working on Gabriel
 
 ```sh
-git submodule update --init --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
+git submodule update --init --checkout --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
 brew install cmake
 scripts/build-deps.sh      # writes Artifacts/*.xcframework
+swift test
 ```
+
+With `Artifacts/` present the package uses it instead of the release zips.
+`GABRIEL_LOCAL_DEPS=1` forces the local build, `GABRIEL_LOCAL_DEPS=0` the
+release zips. A release is `scripts/release.sh X.Y.Z`: see [AGENTS.md](AGENTS.md).
 
 ## Updating curl, OpenSSL and nghttp2
 
@@ -172,7 +193,9 @@ HTTP/2. Over TLS the server can also speak HTTP/2 (nghttp2, ALPN "h2").
 
 ## License
 
-MIT, see [LICENSE](LICENSE). curl, OpenSSL and nghttp2 keep their own licenses (Vendor/curl/COPYING, Vendor/openssl/LICENSE.txt, Vendor/nghttp2/COPYING).
+MIT, see [LICENSE](LICENSE). curl, OpenSSL and nghttp2 keep their own licenses: see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for their versions and full texts. Each
+release zip also carries its library's license as `<Name>.xcframework/LICENSE`.
 
 Banner: mosaic ceiling of the Mausoleum of Galla Placidia, Ravenna, 5th century;
 photo by Petar Milošević, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/),

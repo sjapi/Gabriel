@@ -16,16 +16,21 @@ An HTTP client for iOS and macOS: a C core on libcurl + OpenSSL + nghttp2
 | `Tests/GabrielTestSupport/test_server.c` | in-process HTTP/HTTPS server every test talks to; HTTP/2 over TLS with `ts_server_start_http2` |
 | `Tests/CGabrielTests/`, `Tests/GabrielNetTests/` | Swift Testing suites |
 | `Vendor/curl`, `Vendor/openssl`, `Vendor/nghttp2` | pinned submodules (`deps.lock`); never edit |
-| `Artifacts/` | built xcframeworks, gitignored |
+| `Artifacts/` | xcframeworks built by `scripts/build-deps.sh`, gitignored |
+| `scripts/release.sh` | builds, zips and checksums the xcframeworks for a release, updates `Package.swift` |
 
 The Swift module is `GabrielNet` (`import GabrielNet`); its main type is
 `Gabriel`. The module cannot be named after the type.
 
 ## Setup, build, test
 
-1. `git submodule update --init --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2`
-2. `brew install cmake` then `scripts/build-deps.sh` (about 5 minutes; needed
-   once, and after `deps.lock` changes). Without `Artifacts/` nothing builds.
+1. `git submodule update --init --checkout --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2`
+   (again after `deps.lock` changes). `.gitmodules` sets `update = none` so
+   SwiftPM does not clone the sources (2 GB with OpenSSL's own submodules) for
+   package users; `--checkout` overrides it.
+2. `brew install cmake` then `scripts/build-deps.sh` (about 10 minutes; needed
+   once, and after `deps.lock` or the script changes). It writes `Artifacts/`.
+   Without it the package uses the release zips instead.
 3. `swift test` runs every test on macOS. `GABRIEL_OFFLINE=1 swift test` skips
    the one test that needs the internet.
 4. iOS: `xcodebuild test -scheme Gabriel-Package -destination 'platform=iOS Simulator,name=iPhone 17'`.
@@ -48,10 +53,21 @@ The Swift module is `GabrielNet` (`import GabrielNet`); its main type is
 - Commits: one independent change each, a one-line message in the imperative
   ("Add upload progress"), tests in the same commit.
 
+## Dependencies: local or released
+
+`Package.swift` takes curl, OpenSSL and nghttp2 from `Artifacts/` when that
+folder exists, otherwise from the zips on the GitHub release `depsVersion`
+(what app developers get). `GABRIEL_LOCAL_DEPS=1` forces `Artifacts/`,
+`GABRIEL_LOCAL_DEPS=0` forces the release zips. CI builds `Artifacts/`, so it
+tests the local build. Releasing: add a `CHANGELOG.md` section, then
+`scripts/release.sh X.Y.Z` (semver, no "v"); it prints the remaining steps.
+
 ## Gotchas
 
-- `swift build` in a fresh clone fails until step 2 has run: the binary targets
-  point at `Artifacts/`.
+- SwiftPM caches the evaluated manifest by its content, not by whether
+  `Artifacts/` exists. `scripts/build-deps.sh` clears that cache; after
+  creating or deleting `Artifacts/` any other way, run `swift package purge-cache`
+  (or set `GABRIEL_LOCAL_DEPS`).
 - `.build` caches absolute paths. After moving the folder: `rm -rf .build`.
 - `swift package dump-symbol-graph` exits non-zero on the test bundle; the
   library graphs are still written (`scripts/docs.sh` relies on that).
