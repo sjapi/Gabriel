@@ -313,12 +313,22 @@ static void serve(conn *c) {
  * thread sends that HTTP/1.1 response as HTTP/2 headers and data. Streams of
  * one connection are therefore served concurrently (a /delay does not hold up
  * the others), but each response body is sent in one piece once it is ready.
+ *
+ * Routes only for HTTP/2, answered on the connection thread:
+ *   /h2/rst/<key>/<code>       RST_STREAM with <code>, no response
+ *   /h2/refuse/<key>/<n>       RST_STREAM REFUSED_STREAM for the first n requests,
+ *                              then 200 "attempt <i>: <request body>"
+ *   /h2/goaway/<key>/<code>    first request: GOAWAY with <code> and a last stream id
+ *                              below this stream (so it was not processed); then 200 "attempt <i>"
+ *   /h2/goaway-after           200 "ok", then GOAWAY NO_ERROR naming this stream as the last
+ *   /h2/reset-body             headers and 20000 of 100000 body bytes, then RST_STREAM INTERNAL_ERROR
  */
 
 typedef struct h2_stream {
     char method[16], path[512];
     char *headers, *body, *out;    /* request header lines, request body, response body */
     size_t headers_len, headers_cap, body_len, body_cap, out_len, out_cap, sent;
+    size_t reset_at;               /* nonzero: reset the stream after this many body bytes */
 } h2_stream;
 
 /* A stream's request, handled by a worker thread. */
@@ -401,7 +411,9 @@ static nghttp2_ssize h2_read_body(nghttp2_session *session, int32_t stream_id, u
                                   uint32_t *flags, nghttp2_data_source *source, void *user) {
     (void)session, (void)stream_id, (void)user;
     h2_stream *st = source->ptr;
-    size_t n = st->out_len - st->sent < length ? st->out_len - st->sent : length;
+    size_t end = st->reset_at ? st->reset_at : st->out_len;
+    if (st->sent == end && st->reset_at) return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE; /* RST_STREAM INTERNAL_ERROR */
+    size_t n = end - st->sent < length ? end - st->sent : length;
     memcpy(buf, st->out + st->sent, n);
     st->sent += n;
     if (st->sent == st->out_len) *flags |= NGHTTP2_DATA_FLAG_EOF;
@@ -458,6 +470,12 @@ static int h2_respond(nghttp2_session *session, int32_t stream_id, h2_stream *st
     return nghttp2_submit_response2(session, stream_id, nva, count, st->out_len ? &provider : NULL);
 }
 
+static int h2_respond_text(nghttp2_session *session, int32_t stream_id, h2_stream *st, const char *text) {
+    char raw[1024];
+    int n = snprintf(raw, sizeof raw, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n%s", text);
+    return h2_respond(session, stream_id, st, raw, (size_t)n);
+}
+
 static void *h2_worker(void *arg) {
     h2_job *job = arg;
     h2_conn *h = job->h2;
@@ -475,13 +493,65 @@ static void *h2_worker(void *arg) {
     return NULL;
 }
 
+/* Routes that act on the HTTP/2 stream itself. Returns false when the path is not one. */
+static bool h2_special(h2_conn *h, int32_t id, h2_stream *st) {
+    nghttp2_session *session = h->session;
+    atomic_uint *hits = h->c->server->hits;
+    int key = 0, arg = 0;
+    if (sscanf(st->path, "/h2/rst/%d/%d", &key, &arg) == 2 && key >= 0 && key < 64) {
+        atomic_fetch_add(&hits[key], 1);
+        nghttp2_submit_rst_stream(session, NGHTTP2_FLAG_NONE, id, (uint32_t)arg);
+        return true;
+    }
+    if (sscanf(st->path, "/h2/refuse/%d/%d", &key, &arg) == 2 && key >= 0 && key < 64) {
+        unsigned n = atomic_fetch_add(&hits[key], 1) + 1;
+        if (n <= (unsigned)arg) {
+            nghttp2_submit_rst_stream(session, NGHTTP2_FLAG_NONE, id, NGHTTP2_REFUSED_STREAM);
+        } else {
+            char text[512];
+            snprintf(text, sizeof text, "attempt %u: %.*s", n, (int)(st->body_len < 400 ? st->body_len : 400),
+                     st->body ? st->body : "");
+            h2_respond_text(session, id, st, text);
+        }
+        return true;
+    }
+    if (sscanf(st->path, "/h2/goaway/%d/%d", &key, &arg) == 2 && key >= 0 && key < 64) {
+        unsigned n = atomic_fetch_add(&hits[key], 1) + 1;
+        if (n == 1) {
+            nghttp2_submit_goaway(session, NGHTTP2_FLAG_NONE, id > 2 ? id - 2 : 0, (uint32_t)arg, NULL, 0);
+        } else {
+            char text[32];
+            snprintf(text, sizeof text, "attempt %u", n);
+            h2_respond_text(session, id, st, text);
+        }
+        return true;
+    }
+    if (!strcmp(st->path, "/h2/goaway-after")) {
+        h2_respond_text(session, id, st, "ok");
+        nghttp2_submit_goaway(session, NGHTTP2_FLAG_NONE, id, NGHTTP2_NO_ERROR, NULL, 0);
+        return true;
+    }
+    if (!strcmp(st->path, "/h2/reset-body")) {
+        for (int i = 0; i < 100000; i++) {
+            unsigned char b = (unsigned char)((i * 31) % 251);
+            append(&st->out, &st->out_len, &st->out_cap, &b, 1);
+        }
+        st->reset_at = 20000;
+        nghttp2_nv status = {(uint8_t *)":status", (uint8_t *)"200", 7, 3, NGHTTP2_NV_FLAG_NONE};
+        nghttp2_data_provider2 provider = {.source.ptr = st, .read_callback = h2_read_body};
+        nghttp2_submit_response2(session, id, &status, 1, &provider);
+        return true;
+    }
+    return false;
+}
+
 static int h2_frame(nghttp2_session *session, const nghttp2_frame *frame, void *user) {
     h2_conn *h = user;
     if ((frame->hd.type != NGHTTP2_HEADERS && frame->hd.type != NGHTTP2_DATA) ||
         !(frame->hd.flags & NGHTTP2_FLAG_END_STREAM))
         return 0;
     h2_stream *st = nghttp2_session_get_stream_user_data(session, frame->hd.stream_id);
-    if (!st) return 0;
+    if (!st || h2_special(h, frame->hd.stream_id, st)) return 0;
 
     h2_job *job = calloc(1, sizeof *job);
     job->h2 = h;
@@ -587,6 +657,19 @@ static void serve_h2(conn *c) {
     pthread_cond_destroy(&h.idle);
 }
 
+/* Closes the sending side and reads until the peer closes too (at most 1 s), so
+ * a frame the peer sends late (a WINDOW_UPDATE after GOAWAY) does not make the
+ * kernel answer with a TCP reset that destroys the response still unread. */
+static void linger_close(conn *c) {
+    SSL_shutdown(c->ssl);
+    shutdown(c->fd, SHUT_WR);
+    char drain[4096];
+    struct pollfd p = {.fd = c->fd, .events = POLLIN};
+    for (int i = 0; i < 20 && !atomic_load(&c->server->stopping) && poll(&p, 1, 50) >= 0; i++) {
+        if ((p.revents & POLLIN) && recv(c->fd, drain, sizeof drain, 0) <= 0) break;
+    }
+}
+
 static void *conn_main(void *arg) {
     conn *c = arg;
     ts_server *s = c->server;
@@ -598,8 +681,12 @@ static void *conn_main(void *arg) {
             const unsigned char *alpn = NULL;
             unsigned alpn_len = 0;
             SSL_get0_alpn_selected(c->ssl, &alpn, &alpn_len);
-            if (alpn_len == 2 && !memcmp(alpn, "h2", 2)) serve_h2(c);
-            else serve(c);
+            if (alpn_len == 2 && !memcmp(alpn, "h2", 2)) {
+                serve_h2(c);
+                linger_close(c);
+            } else {
+                serve(c);
+            }
         }
         SSL_shutdown(c->ssl);
         SSL_free(c->ssl);
@@ -707,6 +794,10 @@ uint16_t ts_server_port(const ts_server *s) { return s->port; }
 
 uint32_t ts_server_connections(const ts_server *s) { return atomic_load(&((ts_server *)s)->accepted); }
 uint32_t ts_server_resumed_sessions(const ts_server *s) { return atomic_load(&((ts_server *)s)->resumed); }
+uint32_t ts_server_hits(const ts_server *s, int key) {
+    return key >= 0 && key < 64 ? atomic_load(&((ts_server *)s)->hits[key]) : 0;
+}
+
 void ts_server_stop(ts_server *s) {
     if (!s) return;
     atomic_store(&s->stopping, true);

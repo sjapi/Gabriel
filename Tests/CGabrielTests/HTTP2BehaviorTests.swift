@@ -81,4 +81,89 @@ import Testing
         #expect(ra.httpVersion == 20)
         #expect(server.connections == 1)
     }
+
+    // MARK: RST_STREAM and REFUSED_STREAM
+
+    @Test func refusedStreamIsRetriedOnANewConnection() {
+        let r = Client(caFile: ca).fetch(server.url("/h2/refuse/1/1"))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.text == "attempt 2: ")
+        #expect(server.hits(1) == 2)
+        #expect(server.connections == 2)
+    }
+
+    @Test func refusedPostIsSentAgainWithItsBody() {
+        // REFUSED_STREAM means the server did not process the request, so any method is safe to repeat
+        let r = Client(caFile: ca).fetch(server.url("/h2/refuse/2/1"), method: "POST", body: Data("ping".utf8))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.text == "attempt 2: ping")
+    }
+
+    @Test func streamRefusedEveryTimeFailsAfterFiveRetries() {
+        let r = Client(caFile: ca).fetch(server.url("/h2/refuse/3/63"))
+        #expect(r.error == GAB_ERR_RECEIVE, "\(r.message)")
+        #expect(r.events == ["complete"])
+        #expect(server.hits(3) == 6)
+    }
+
+    @Test func resetStreamIsAProtocolErrorAndIsNotRetried() async {
+        let r = Client(caFile: ca).fetch(server.url("/h2/rst/4/2"))   // INTERNAL_ERROR
+        #expect(r.error == GAB_ERR_PROTOCOL)
+        #expect(r.message.contains("INTERNAL_ERROR"), "\(r.message)")
+        #expect(r.events == ["complete"])
+        #expect(server.hits(4) == 1)
+
+        // the server may have acted on the request, so the Swift layer does not repeat it, even a GET
+        let ca = self.ca
+        let api = Gabriel { $0.caFile = ca; $0.retry = Gabriel.Retry(baseDelay: 0.01) }
+        await #expect { try await api.get(server.url("/h2/rst/5/2")) } throws: {
+            ($0 as? Gabriel.Error)?.kind == .protocolError
+        }
+        #expect(server.hits(5) == 1)
+    }
+
+    @Test func resetAfterPartOfTheBodyFailsAfterTheResponse() {
+        let r = Client(caFile: ca).fetch(server.url("/h2/reset-body"))
+        #expect(r.error == GAB_ERR_PROTOCOL)
+        #expect(r.status == 200)
+        #expect(r.events == ["response", "data", "complete"])
+        #expect(r.body == pattern(20_000))
+    }
+
+    @Test func resetOfOneStreamLeavesTheOthers() {
+        let client = Client(caFile: ca)
+        let others = (0..<3).map { _ in client.start(server.url("/delay/300")) }
+        usleep(50_000)
+        let reset = client.fetch(server.url("/h2/rst/6/1"))   // PROTOCOL_ERROR
+        #expect(reset.error == GAB_ERR_PROTOCOL)
+        for r in others { #expect(r.wait() && r.error == GAB_OK && r.text == "ok", "\(r.message)") }
+        #expect(server.connections == 1)
+    }
+
+    // MARK: GOAWAY
+
+    @Test func gracefulGoAwayBeforeTheStreamIsRetried() {
+        // GOAWAY NO_ERROR whose last stream id is below ours: the request was not processed
+        let r = Client(caFile: ca).fetch(server.url("/h2/goaway/7/0"))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.text == "attempt 2")
+        #expect(server.connections == 2)
+    }
+
+    @Test func goAwayWithAnErrorIsNotRetried() {
+        // as in Go's transport: an error code hints that the request itself was the problem
+        let r = Client(caFile: ca).fetch(server.url("/h2/goaway/8/2"))
+        #expect(r.error == GAB_ERR_PROTOCOL)
+        #expect(server.hits(8) == 1)
+    }
+
+    @Test func goAwayAfterTheResponseMovesLaterRequestsToANewConnection() {
+        let client = Client(caFile: ca)
+        let last = client.fetch(server.url("/h2/goaway-after"))
+        #expect(last.error == GAB_OK && last.text == "ok", "\(last.message)")
+        let next = client.fetch(server.url("/get"))
+        #expect(next.error == GAB_OK, "\(next.message)")
+        #expect(!next.metrics.reused_connection)
+        #expect(server.connections == 2)
+    }
 }

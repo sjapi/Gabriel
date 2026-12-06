@@ -19,6 +19,8 @@
  *   /flaky/<key>/<n>   503 for the first n requests with that key (0-63), then 200 "attempt <i>"
  *   /retry-after/<key>/<s>  first request 429 with Retry-After: <s>, then 200
  *   /json              {"id":42,"full_name":"Anna","created_at":"2026-12-05T10:00:00Z"}
+ *
+ * HTTP/2-only routes (/h2/rst, /h2/refuse, /h2/goaway, ...) are listed in test_server.c.
  */
 #ifndef GABRIEL_TEST_SERVER_H
 #define GABRIEL_TEST_SERVER_H
@@ -38,6 +40,8 @@ uint16_t ts_server_port(const ts_server *server);
 uint32_t ts_server_connections(const ts_server *server);
 /* TLS connections that resumed an earlier session. */
 uint32_t ts_server_resumed_sessions(const ts_server *server);
+/* Requests seen so far with this key (0-63) by /flaky, /retry-after and the /h2 routes. */
+uint32_t ts_server_hits(const ts_server *server, int key);
 void ts_server_stop(ts_server *server);
 
 #endif
