@@ -359,7 +359,10 @@ static void ws_loop(conn *c, const char *path, const char *headers);
 /* /ws: echoes every message back as one frame and answers PINGs. Options in the query:
  *   ping       send a PING "hello" first (PONGs are counted, ts_server_ws_pongs)
  *   headers    send the handshake request header lines as the first text message
- *   fragments  send "Hello, fragmented world" as three frames with a PING between them
+ *   fragments  send "Hello, fragmented wörld" as three frames with a PING between them,
+ *              the "ö" split between two frames
+ *   badutf8    send a text message that is not UTF-8
+ *   badreason  start the close handshake with code 1000 and a reason that is not UTF-8
  *   close=<n>  start the close handshake with code n and reason "bye"
  *   close1byte start the close handshake with a 1-byte payload (invalid)
  *   silent     never answer PINGs
@@ -425,14 +428,18 @@ static void ws_loop(conn *c, const char *path, const char *headers) {
     if (cl) close_code = atoi(cl + 6);
     if (strstr(query, "ping") && !ws_send(c, 0x9, true, "hello", 5)) return;
     if (strstr(query, "headers") && !ws_send(c, 0x1, true, headers, strlen(headers))) return;
+    if (strstr(query, "badutf8") && !ws_send(c, 0x1, true, "ok\xff\xfe", 4)) return;
     if (strstr(query, "fragments")) {
         if (!ws_send(c, 0x1, false, "Hello, ", 7) || !ws_send(c, 0x9, true, "mid", 3) ||
-            !ws_send(c, 0x0, false, "fragmented ", 11) || !ws_send(c, 0x0, true, "world", 5))
+            !ws_send(c, 0x0, false, "fragmented w\xc3", 13) || !ws_send(c, 0x0, true, "\xb6rld", 4))
             return;
     }
     bool close_sent = false;
     if (close_code) {
         if (!ws_send_close(c, close_code, "bye")) return;
+        close_sent = true;
+    } else if (strstr(query, "badreason")) {
+        if (!ws_send(c, 0x8, true, "\x03\xe8\xff", 3)) return;
         close_sent = true;
     } else if (strstr(query, "close1byte")) {
         if (!ws_send(c, 0x8, true, "\x03", 1)) return;

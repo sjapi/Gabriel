@@ -71,7 +71,7 @@ private func eventually(_ seconds: Double = 5, _ condition: () -> Bool) async ->
     @Test func fragmentsArriveAsOneMessage() async throws {
         let socket = try await Gabriel(baseURL: server.url("/")).webSocket("ws?fragments")
         var iterator = socket.messages.makeAsyncIterator()
-        #expect(try await iterator.next() == .text("Hello, fragmented world"))
+        #expect(try await iterator.next() == .text("Hello, fragmented wörld"))
     }
 
     @Test func oneMebibyteEachWay() async throws {

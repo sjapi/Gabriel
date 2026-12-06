@@ -441,6 +441,32 @@ static ws_frame *close_frame(int code, const char *reason) {
     return frame_make(CURLWS_CLOSE, payload, n);
 }
 
+/* Whether bytes are well-formed UTF-8 (RFC 3629): no overlong forms, surrogates
+ * or code points above U+10FFFF. */
+static bool utf8_valid(const unsigned char *p, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        unsigned char b = p[i];
+        size_t need;
+        unsigned char lo = 0x80, hi = 0xBF;
+        if (b < 0x80) { i++; continue; }
+        else if (b >= 0xC2 && b <= 0xDF) need = 1;
+        else if (b == 0xE0) { need = 2; lo = 0xA0; }
+        else if (b == 0xED) { need = 2; hi = 0x9F; }
+        else if (b >= 0xE1 && b <= 0xEF) need = 2;
+        else if (b == 0xF0) { need = 3; lo = 0x90; }
+        else if (b >= 0xF1 && b <= 0xF3) need = 3;
+        else if (b == 0xF4) { need = 3; hi = 0x8F; }
+        else return false;
+        if (n - i - 1 < need) return false;
+        if (p[i + 1] < lo || p[i + 1] > hi) return false;
+        for (size_t k = 2; k <= need; k++)
+            if (p[i + k] < 0x80 || p[i + k] > 0xBF) return false;
+        i += need + 1;
+    }
+    return true;
+}
+
 /* Close codes that may appear in a CLOSE frame (RFC 6455 7.4). */
 static bool close_code_valid(int code) {
     return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
@@ -491,6 +517,11 @@ static void ws_peer_close(ws_socket *w) {
     if (w->control_length == 1 || (w->control_length >= 2 && !close_code_valid(code))) {
         w->close_received = true;
         ws_fail(w, GAB_ERR_PROTOCOL, 1002, "invalid close frame from the server");
+        return;
+    }
+    if (w->control_length > 2 && !utf8_valid(w->control + 2, w->control_length - 2)) {
+        w->close_received = true;
+        ws_fail(w, GAB_ERR_PROTOCOL, 1007, "close reason is not UTF-8");
         return;
     }
     w->close_received = true;
@@ -553,6 +584,10 @@ static size_t ws_on_write(char *data, size_t size, size_t count, void *user) {
         gab_ws_type type = meta->flags & CURLWS_BINARY ? GAB_WS_BINARY : GAB_WS_TEXT;
         size_t length = w->message_length;
         w->message_length = 0;
+        if (type == GAB_WS_TEXT && !utf8_valid(w->message, length)) {
+            ws_fail(w, GAB_ERR_PROTOCOL, 1007, "text message is not UTF-8");
+            return len;
+        }
         if (w->callbacks.on_message) w->callbacks.on_message(w->callbacks.context, type, w->message, length);
         if (w->message_cap > (1u << 20)) { /* do not keep a large buffer around */
             free(w->message);

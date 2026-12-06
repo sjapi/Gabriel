@@ -185,7 +185,7 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
         let client = Client()
         let socket = client.openSocket(server.wsURL("/ws?fragments"))
         #expect(socket.waitMessages(1))
-        #expect(socket.texts == ["Hello, fragmented world"])
+        #expect(socket.texts == ["Hello, fragmented wörld"])
         #expect(socket.messages.first?.type == GAB_WS_TEXT)
     }
 
@@ -270,6 +270,17 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
         #expect(socket.error == GAB_ERR_PROTOCOL)
         #expect(socket.code == 1002)
         #expect(eventually { server.lastCloseCode == 1002 }, "answered with 1002, never echoed")
+    }
+
+    @Test(arguments: ["badutf8", "badreason"])
+    func textThatIsNotUTF8ClosesWith1007(option: String) {
+        let client = Client()
+        let socket = client.openSocket(server.wsURL("/ws?\(option)"))
+        #expect(socket.waitClose())
+        #expect(socket.error == GAB_ERR_PROTOCOL)
+        #expect(socket.code == 1007)
+        #expect(socket.messages.isEmpty)
+        #expect(eventually { server.lastCloseCode == 1007 })
     }
 
     @Test func connectionLostWithoutCloseFrameIsAnError() {
