@@ -59,7 +59,6 @@ typedef struct ws_socket {
     gab_error failure;              /* GAB_ERR_PROTOCOL for a message too big */
     unsigned char *message;         /* fragments of the message being received */
     size_t message_length, message_cap;
-    bool discarding;                /* rest of a too-big message */
     unsigned char control[125];     /* payload of the control frame being received */
     size_t control_length;
     double ping_interval;           /* 0: no PINGs */
