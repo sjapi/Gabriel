@@ -2,11 +2,14 @@
 	path = Vendor/curl
 	url = https://github.com/curl/curl.git
 	shallow = true
+	update = none
 [submodule "Vendor/openssl"]
 	path = Vendor/openssl
 	url = https://github.com/openssl/openssl.git
 	shallow = true
+	update = none
 [submodule "Vendor/nghttp2"]
 	path = Vendor/nghttp2
 	url = https://github.com/nghttp2/nghttp2.git
 	shallow = true
+	update = none

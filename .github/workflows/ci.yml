@@ -26,7 +26,7 @@ jobs:
       # the submodules are only needed to build, so fetch them on a cache miss
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          git submodule update --init --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
+          git submodule update --init --checkout --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
           scripts/build-deps.sh
 
   macos:
