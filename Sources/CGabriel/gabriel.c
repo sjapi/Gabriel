@@ -4,17 +4,80 @@
  * Other threads only touch the client under `lock`: they queue new transfers
  * and cancellation requests, then wake the network thread with
  * curl_multi_wakeup.
+ *
+ * A WebSocket is one more transfer: curl does the handshake and the framing.
+ * Received frames arrive in the write callback (curl_ws_meta tells their type
+ * and boundaries). Frames to send wait in a per-socket queue; the read
+ * callback hands them to curl one at a time (curl_ws_start_frame) and pauses
+ * the upload when the queue is empty. curl_ws_send is never used: it blocks
+ * when called from a callback.
  */
 #include "gabriel.h"
 
 #include <curl/curl.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+#include <openssl/sha.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 #define GAB_VERSION "0.1.0"
+#define WS_MAX_MESSAGE (16u << 20)    /* larger messages close the socket with 1009 */
+#define WS_CLOSE_TIMEOUT 2.0          /* seconds to wait for the server's CLOSE */
+#define WS_FRAGMENT (64u << 10)       /* messages are sent in frames of this size, so that
+                                         PING, PONG and CLOSE can go between them */
+
+/* One WebSocket frame waiting to be sent. */
+typedef struct ws_frame {
+    struct ws_frame *next;
+    unsigned flags;                 /* CURLWS_TEXT, CURLWS_BINARY, CURLWS_CLOSE, ... */
+    size_t length;
+    unsigned char data[];
+} ws_frame;
+
+/* State of a WebSocket transfer. */
+typedef struct ws_socket {
+    struct ws_socket *next;         /* in gab_client.sockets */
+    gab_task id;
+    gab_ws_callbacks callbacks;
+
+    /* guarded by the client lock */
+    ws_frame *out, *out_tail;       /* messages and our CLOSE, in the order queued */
+    bool closing;                   /* a CLOSE is queued or sent: nothing more may be queued */
+    int close_code;                 /* code of that CLOSE, 0 for none */
+    double close_deadline;          /* when closing: finish at the latest then (monotonic seconds) */
+
+    /* network thread only */
+    ws_frame *urgent, *urgent_tail; /* PONG, PING and replies, sent at the next frame boundary */
+    ws_frame *sending_control;      /* control frame being handed to curl */
+    size_t control_offset;          /* bytes of it handed */
+    ws_frame *sending_message;      /* message being handed to curl, fragment by fragment */
+    size_t message_offset;          /* bytes of it handed */
+    size_t fragment_left;           /* bytes of the current fragment still to hand */
+    bool paused;                    /* the read callback paused the upload */
+    bool open;                      /* the 101 arrived */
+    bool close_sent;                /* our CLOSE frame was started */
+    bool close_received;            /* the server's CLOSE arrived */
+    bool done;                      /* finish at the next loop iteration */
+    bool ping_queued;               /* a PING waits in urgent */
+    int peer_code, sent_code;
+    char peer_reason[124];
+    gab_error failure;              /* set when the socket must fail */
+    const char *failure_detail;     /* static text for failure */
+    int failure_code;               /* close code reported with failure, 0: 1006 */
+    char accept[32];                /* the Sec-WebSocket-Accept the server must send */
+    unsigned char *message;         /* fragments of the message being received */
+    size_t message_length, message_cap;
+    unsigned char control[125];     /* payload of the control frame being received */
+    size_t control_length;
+    double ping_interval;           /* 0: no PINGs */
+    double handshake_deadline, next_ping, pong_deadline; /* monotonic seconds; 0: none */
+    gab_client *client;
+} ws_socket;
 
 typedef struct transfer {
     struct transfer *next;
@@ -34,10 +97,12 @@ typedef struct transfer {
     bool response_delivered;
     uint64_t bytes_received;
     char error[CURL_ERROR_SIZE];
+    ws_socket *ws;                  /* non-NULL for a WebSocket */
 } transfer;
 
 struct gab_client {
-    CURLM *multi;
+    CURLM *multi;                  /* HTTP transfers, limited per host */
+    CURLM *ws_multi;               /* WebSockets: each needs its own connection, so no limit */
     pthread_t thread;
     pthread_mutex_t lock;
 
@@ -47,22 +112,32 @@ struct gab_client {
     size_t live_count, live_cap;
     gab_task *cancels;
     size_t cancel_count, cancel_cap;
+    ws_socket *sockets;             /* WebSockets that have not completed yet */
     gab_task next_id;
     bool stopping;
     bool detach_on_exit;           /* destroyed from its own network thread */
 
     /* network thread only */
     transfer *running;
+    struct curl_waitfd *wait_fds;  /* sockets of ws_multi, for curl_multi_poll */
+    unsigned int wait_cap;
 
     /* immutable after create */
     char *user_agent, *ca_file, *pin;
     double connect_timeout;
+    double ws_ping_interval;
     gab_http_version http_version;
 };
 
 /* ---- small helpers -------------------------------------------------------- */
 
 static char *dup_or_null(const char *s) { return s ? strdup(s) : NULL; }
+
+static double now_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
 
 static void push_id(gab_task **list, size_t *count, size_t *cap, gab_task id) {
     if (*count == *cap) {
@@ -109,6 +184,7 @@ const char *gab_error_name(gab_error error) {
     case GAB_ERR_RECEIVE: return "receive";
     case GAB_ERR_PROTOCOL: return "protocol";
     case GAB_ERR_INTERNAL: return "internal";
+    case GAB_ERR_HANDSHAKE: return "handshake";
     }
     return "unknown";
 }
@@ -145,17 +221,29 @@ static gab_error map_error(CURLcode code) {
     }
 }
 
-/* Only absolute http:// and https:// URLs are accepted. */
-static bool valid_url(const char *url) {
-    if (!url || !*url) return false;
+/* Only absolute http:// and https:// URLs are accepted; with websocket also
+ * ws:// and wss://. Returns the URL to use (http becomes ws for a WebSocket),
+ * to be freed, or NULL. */
+static char *checked_url(const char *url, bool websocket) {
+    if (!url || !*url) return NULL;
     CURLU *u = curl_url();
-    char *scheme = NULL;
-    bool ok = curl_url_set(u, CURLUPART_URL, url, 0) == CURLUE_OK &&
-              curl_url_get(u, CURLUPART_SCHEME, &scheme, 0) == CURLUE_OK &&
-              (!strcasecmp(scheme, "http") || !strcasecmp(scheme, "https"));
+    char *scheme = NULL, *result = NULL;
+    if (curl_url_set(u, CURLUPART_URL, url, 0) == CURLUE_OK &&
+        curl_url_get(u, CURLUPART_SCHEME, &scheme, 0) == CURLUE_OK) {
+        bool http = !strcasecmp(scheme, "http"), https = !strcasecmp(scheme, "https");
+        bool ws = !strcasecmp(scheme, "ws"), wss = !strcasecmp(scheme, "wss");
+        if (!websocket && (http || https)) {
+            result = strdup(url);
+        } else if (websocket && (http || https || ws || wss)) {
+            char *full = NULL;
+            curl_url_set(u, CURLUPART_SCHEME, http || ws ? "ws" : "wss", 0);
+            if (curl_url_get(u, CURLUPART_URL, &full, 0) == CURLUE_OK) result = strdup(full);
+            curl_free(full);
+        }
+    }
     curl_free(scheme);
     curl_url_cleanup(u);
-    return ok;
+    return result;
 }
 
 /* ---- defaults --------------------------------------------------------------- */
@@ -188,8 +276,24 @@ static void clear_headers(transfer *t) {
     t->header_count = 0;
 }
 
+static void frames_free(ws_frame *f) {
+    while (f) {
+        ws_frame *next = f->next;
+        free(f);
+        f = next;
+    }
+}
+
 static void transfer_free(transfer *t) {
     if (t->easy) curl_easy_cleanup(t->easy);
+    if (t->ws) {
+        frames_free(t->ws->out);
+        frames_free(t->ws->urgent);
+        free(t->ws->sending_control);
+        free(t->ws->sending_message);
+        free(t->ws->message);
+        free(t->ws);
+    }
     curl_slist_free_all(t->request_headers);
     clear_headers(t);
     free(t->headers);
@@ -202,7 +306,8 @@ static void transfer_free(transfer *t) {
 static void deliver_response(transfer *t) {
     if (t->response_delivered) return;
     t->response_delivered = true;
-    if (!t->callbacks.on_response) return;
+    void (*callback)(void *, const gab_response *) = t->ws ? t->ws->callbacks.on_open : t->callbacks.on_response;
+    if (!callback) return;
     long status = 0, version = 0;
     char *url = NULL;
     curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &status);
@@ -218,7 +323,31 @@ static void deliver_response(transfer *t) {
         .headers = t->headers,
         .header_count = t->header_count,
     };
-    t->callbacks.on_response(t->callbacks.context, &r);
+    callback(t->ws ? t->ws->callbacks.context : t->callbacks.context, &r);
+}
+
+static void ws_opened(transfer *t);
+
+/* Whether a header of the latest response contains token, ignoring case. */
+static bool header_has(const transfer *t, const char *name, const char *token) {
+    size_t tl = strlen(token);
+    for (size_t i = 0; i < t->header_count; i++) {
+        if (strcasecmp(t->headers[i].name, name)) continue;
+        for (const char *v = t->headers[i].value; *v; v++)
+            if (!strncasecmp(v, token, tl)) return true;
+    }
+    return false;
+}
+
+/* Checks a 101 answer to a WebSocket handshake; returns NULL or what is wrong. */
+static const char *ws_check_handshake(const transfer *t) {
+    if (!header_has(t, "Upgrade", "websocket")) return "WebSocket handshake without Upgrade: websocket";
+    if (!header_has(t, "Connection", "upgrade")) return "WebSocket handshake without Connection: Upgrade";
+    for (size_t i = 0; i < t->header_count; i++) {
+        if (!strcasecmp(t->headers[i].name, "Sec-WebSocket-Accept"))
+            return strcmp(t->headers[i].value, t->ws->accept) ? "WebSocket handshake with a wrong Sec-WebSocket-Accept" : NULL;
+    }
+    return "WebSocket handshake without Sec-WebSocket-Accept";
 }
 
 static size_t on_header(char *line, size_t size, size_t count, void *user) {
@@ -226,6 +355,19 @@ static size_t on_header(char *line, size_t size, size_t count, void *user) {
     size_t len = size * count;
     if (len >= 5 && !strncmp(line, "HTTP/", 5)) { /* a new response head starts (redirect, 100-continue) */
         clear_headers(t);
+        return len;
+    }
+    if (t->ws && !t->ws->open && (line[0] == '\r' || line[0] == '\n')) { /* end of a response head */
+        long status = 0;
+        curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &status);
+        if (status != 101) return len;
+        const char *problem = ws_check_handshake(t);
+        if (problem) { /* RFC 6455 4.1: fail the connection */
+            t->ws->failure = GAB_ERR_HANDSHAKE;
+            t->ws->failure_detail = problem;
+            return 0;
+        }
+        ws_opened(t);
         return len;
     }
     char *colon = memchr(line, ':', len);
@@ -256,22 +398,332 @@ static double seconds(CURL *easy, CURLINFO info) {
     return (double)us / 1e6;
 }
 
+/* ---- WebSocket frames (network thread unless noted) --------------------------- */
+
+static ws_frame *frame_make(unsigned flags, const void *data, size_t length) {
+    ws_frame *f = malloc(sizeof *f + (length ? length : 1));
+    f->next = NULL;
+    f->flags = flags;
+    f->length = length;
+    if (length) memcpy(f->data, data, length);
+    return f;
+}
+
+static void frame_push(ws_frame **head, ws_frame **tail, ws_frame *f) {
+    f->next = NULL;
+    if (*tail) (*tail)->next = f;
+    else *head = f;
+    *tail = f;
+}
+
+static ws_frame *frame_pop(ws_frame **head, ws_frame **tail) {
+    ws_frame *f = *head;
+    if (f) {
+        *head = f->next;
+        if (!*head) *tail = NULL;
+    }
+    return f;
+}
+
+/* A CLOSE frame: two bytes of code, then the reason cut to 123 bytes at a UTF-8 boundary. */
+static ws_frame *close_frame(int code, const char *reason) {
+    unsigned char payload[125];
+    size_t n = 0;
+    if (code) {
+        payload[0] = (unsigned char)(code >> 8);
+        payload[1] = (unsigned char)code;
+        n = 2;
+        size_t rl = reason ? strlen(reason) : 0;
+        if (rl > 123) {
+            rl = 123;
+            while (rl > 0 && ((unsigned char)reason[rl] & 0xC0) == 0x80) rl--;
+        }
+        if (rl) memcpy(payload + 2, reason, rl);
+        n += rl;
+    }
+    return frame_make(CURLWS_CLOSE, payload, n);
+}
+
+/* Whether bytes are well-formed UTF-8 (RFC 3629): no overlong forms, surrogates
+ * or code points above U+10FFFF. */
+static bool utf8_valid(const unsigned char *p, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        unsigned char b = p[i];
+        size_t need;
+        unsigned char lo = 0x80, hi = 0xBF;
+        if (b < 0x80) { i++; continue; }
+        else if (b >= 0xC2 && b <= 0xDF) need = 1;
+        else if (b == 0xE0) { need = 2; lo = 0xA0; }
+        else if (b == 0xED) { need = 2; hi = 0x9F; }
+        else if (b >= 0xE1 && b <= 0xEF) need = 2;
+        else if (b == 0xF0) { need = 3; lo = 0x90; }
+        else if (b >= 0xF1 && b <= 0xF3) need = 3;
+        else if (b == 0xF4) { need = 3; hi = 0x8F; }
+        else return false;
+        if (n - i - 1 < need) return false;
+        if (p[i + 1] < lo || p[i + 1] > hi) return false;
+        for (size_t k = 2; k <= need; k++)
+            if (p[i + k] < 0x80 || p[i + k] > 0xBF) return false;
+        i += need + 1;
+    }
+    return true;
+}
+
+/* Close codes that may appear in a CLOSE frame (RFC 6455 7.4). */
+static bool close_code_valid(int code) {
+    return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
+}
+
+/* Fails the socket with a close code: sends a CLOSE with it unless one was sent. */
+static void ws_fail(ws_socket *w, gab_error error, int code, const char *detail);
+
+/* Marks a socket as closing with code: nothing more may be queued, and it
+ * finishes WS_CLOSE_TIMEOUT from now at the latest. Call with the client lock held. */
+static void ws_mark_closing(ws_socket *w, int code) {
+    w->closing = true;
+    w->close_code = code ? code : 1005;
+    w->close_deadline = now_seconds() + WS_CLOSE_TIMEOUT;
+}
+
+/* Queues our CLOSE ahead of the messages not yet sent; nothing may be queued after it. */
+static void ws_close_now(ws_socket *w, int code, const char *reason) {
+    pthread_mutex_lock(&w->client->lock);
+    if (!w->closing) ws_mark_closing(w, code);
+    pthread_mutex_unlock(&w->client->lock);
+    if (!w->close_sent) frame_push(&w->urgent, &w->urgent_tail, close_frame(code, reason));
+}
+
+static void ws_opened(transfer *t) {
+    ws_socket *w = t->ws;
+    w->open = true;
+    w->handshake_deadline = 0;
+    if (w->ping_interval > 0) w->next_ping = now_seconds() + w->ping_interval;
+    deliver_response(t);
+}
+
+static void ws_fail(ws_socket *w, gab_error error, int code, const char *detail) {
+    if (w->failure) return;
+    w->failure = error;
+    w->failure_code = code;
+    w->failure_detail = detail;
+    free(w->message);
+    w->message = NULL;
+    w->message_length = w->message_cap = 0;
+    if (w->close_sent) w->done = true;
+    else ws_close_now(w, code, detail);
+}
+
+/* The server's CLOSE frame, complete in w->control. */
+static void ws_peer_close(ws_socket *w) {
+    int code = w->control_length >= 2 ? w->control[0] << 8 | w->control[1] : 0;
+    if (w->control_length == 1 || (w->control_length >= 2 && !close_code_valid(code))) {
+        w->close_received = true;
+        ws_fail(w, GAB_ERR_PROTOCOL, 1002, "invalid close frame from the server");
+        return;
+    }
+    if (w->control_length > 2 && !utf8_valid(w->control + 2, w->control_length - 2)) {
+        w->close_received = true;
+        ws_fail(w, GAB_ERR_PROTOCOL, 1007, "close reason is not UTF-8");
+        return;
+    }
+    w->close_received = true;
+    w->peer_code = 1005; /* no status code */
+    if (w->control_length >= 2) {
+        w->peer_code = w->control[0] << 8 | w->control[1];
+        size_t rl = w->control_length - 2;
+        memcpy(w->peer_reason, w->control + 2, rl);
+        w->peer_reason[rl] = 0;
+    }
+    if (w->close_sent) {
+        w->done = true; /* the answer to our CLOSE: finish now, even if ours is still going out */
+        return;
+    }
+    /* echo the code; curl does not answer a CLOSE itself */
+    ws_close_now(w, w->peer_code == 1005 ? 0 : w->peer_code, NULL);
+}
+
+/* Received payload: frames of messages and control frames, in pieces of up to 64 KiB. */
+static size_t ws_on_write(char *data, size_t size, size_t count, void *user) {
+    transfer *t = user;
+    ws_socket *w = t->ws;
+    size_t len = size * count;
+    const struct curl_ws_frame *meta = curl_ws_meta(t->easy);
+    if (!meta) return len;
+    t->bytes_received += len;
+
+    if (meta->flags & (CURLWS_PING | CURLWS_PONG | CURLWS_CLOSE)) {
+        if (meta->offset == 0) w->control_length = 0;
+        size_t n = len < sizeof w->control - w->control_length ? len : sizeof w->control - w->control_length;
+        memcpy(w->control + w->control_length, data, n);
+        w->control_length += n;
+        if (meta->bytesleft > 0) return len;
+        if (meta->flags & CURLWS_PING) {
+            /* curl's own answer waits while the upload is paused, so answer here */
+            if (!w->close_sent && !w->close_received)
+                frame_push(&w->urgent, &w->urgent_tail, frame_make(CURLWS_PONG, w->control, w->control_length));
+        } else if (meta->flags & CURLWS_PONG) {
+            w->pong_deadline = 0;
+        } else {
+            ws_peer_close(w);
+        }
+        return len;
+    }
+
+    if (w->close_received || w->failure) return len;
+    if (w->message_length + len > WS_MAX_MESSAGE) {
+        ws_fail(w, GAB_ERR_PROTOCOL, 1009, "message larger than 16 MiB");
+        return len;
+    }
+    if (w->message_length + len > w->message_cap) {
+        size_t cap = w->message_cap ? w->message_cap : 4096;
+        while (cap < w->message_length + len) cap *= 2;
+        w->message = realloc(w->message, cap);
+        w->message_cap = cap;
+    }
+    if (len) memcpy(w->message + w->message_length, data, len);
+    w->message_length += len;
+    if (meta->bytesleft == 0 && !(meta->flags & CURLWS_CONT)) {
+        gab_ws_type type = meta->flags & CURLWS_BINARY ? GAB_WS_BINARY : GAB_WS_TEXT;
+        size_t length = w->message_length;
+        w->message_length = 0;
+        if (type == GAB_WS_TEXT && !utf8_valid(w->message, length)) {
+            ws_fail(w, GAB_ERR_PROTOCOL, 1007, "text message is not UTF-8");
+            return len;
+        }
+        if (w->callbacks.on_message) w->callbacks.on_message(w->callbacks.context, type, w->message, length);
+        if (w->message_cap > (1u << 20)) { /* do not keep a large buffer around */
+            free(w->message);
+            w->message = NULL;
+            w->message_cap = 0;
+        }
+    }
+    return len;
+}
+
+/* Starts a control frame (PING, PONG, CLOSE) taken from a queue. */
+static bool ws_start_control(transfer *t, ws_frame *f) {
+    ws_socket *w = t->ws;
+    if (curl_ws_start_frame(t->easy, f->flags, (curl_off_t)f->length) != CURLE_OK) {
+        free(f);
+        return false;
+    }
+    if (f->flags & CURLWS_CLOSE) {
+        w->close_sent = true;
+        w->sent_code = f->length >= 2 ? (f->data[0] << 8 | f->data[1]) : 1005;
+    }
+    if (f->flags & CURLWS_PING) { /* the PONG is due one interval after the PING leaves */
+        w->ping_queued = false;
+        w->pong_deadline = now_seconds() + w->ping_interval;
+    }
+    w->sending_control = f;
+    w->control_offset = 0;
+    return true;
+}
+
+/* Hands the queued frames to curl: messages in fragments of WS_FRAGMENT, control
+ * frames between fragments. Pauses the upload when there is nothing to send. */
+static size_t ws_on_read(char *buf, size_t size, size_t count, void *user) {
+    transfer *t = user;
+    ws_socket *w = t->ws;
+    size_t room = size * count;
+    if (!w->sending_control && !w->fragment_left) { /* at a frame boundary */
+        ws_frame *f = frame_pop(&w->urgent, &w->urgent_tail);
+        if (f) {
+            if (!ws_start_control(t, f)) goto fail;
+        } else {
+            if (w->close_sent) return 0; /* nothing follows a CLOSE: end the upload */
+            if (!w->sending_message) {
+                pthread_mutex_lock(&w->client->lock);
+                f = frame_pop(&w->out, &w->out_tail);
+                pthread_mutex_unlock(&w->client->lock);
+                if (!f) {
+                    w->paused = true;
+                    return CURL_READFUNC_PAUSE;
+                }
+                if (f->flags & CURLWS_CLOSE) {
+                    if (!ws_start_control(t, f)) goto fail;
+                } else {
+                    w->sending_message = f;
+                    w->message_offset = 0;
+                }
+            }
+            ws_frame *m = w->sending_message;
+            if (m) {
+                size_t n = m->length - w->message_offset;
+                if (n > WS_FRAGMENT) n = WS_FRAGMENT;
+                bool last = w->message_offset + n == m->length;
+                if (curl_ws_start_frame(t->easy, m->flags | (last ? 0 : CURLWS_CONT), (curl_off_t)n) != CURLE_OK) goto fail;
+                w->fragment_left = n;
+                if (!n) { /* an empty message is one empty frame */
+                    free(m);
+                    w->sending_message = NULL;
+                    return 0;
+                }
+            }
+        }
+    }
+    if (w->sending_control) {
+        ws_frame *f = w->sending_control;
+        size_t n = f->length - w->control_offset;
+        if (n > room) n = room;
+        if (n) memcpy(buf, f->data + w->control_offset, n);
+        w->control_offset += n;
+        if (w->control_offset == f->length) {
+            free(f);
+            w->sending_control = NULL;
+        }
+        return n;
+    }
+    ws_frame *m = w->sending_message;
+    size_t n = w->fragment_left < room ? w->fragment_left : room;
+    memcpy(buf, m->data + w->message_offset, n);
+    w->message_offset += n;
+    w->fragment_left -= n;
+    if (!w->fragment_left && w->message_offset == m->length) {
+        free(m);
+        w->sending_message = NULL;
+    }
+    return n;
+fail:
+    w->failure = GAB_ERR_SEND;
+    return CURL_READFUNC_ABORT;
+}
+
 static void configure(gab_client *c, transfer *t) {
     CURL *e = t->easy = curl_easy_init();
     curl_easy_setopt(e, CURLOPT_PRIVATE, t);
     curl_easy_setopt(e, CURLOPT_URL, t->url);
-    curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(e, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(e, CURLOPT_TCP_KEEPALIVE, 1L);
     curl_easy_setopt(e, CURLOPT_ERRORBUFFER, t->error);
     curl_easy_setopt(e, CURLOPT_HEADERFUNCTION, on_header);
     curl_easy_setopt(e, CURLOPT_HEADERDATA, t);
-    curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_body);
     curl_easy_setopt(e, CURLOPT_WRITEDATA, t);
-    curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, ""); /* every decoder built in */
     curl_easy_setopt(e, CURLOPT_USERAGENT, c->user_agent);
     curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, (long)(c->connect_timeout * 1000));
+    if (c->ca_file) curl_easy_setopt(e, CURLOPT_CAINFO, c->ca_file); /* replaces the system store */
+    else curl_easy_setopt(e, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
+    if (c->pin) curl_easy_setopt(e, CURLOPT_PINNEDPUBLICKEY, c->pin);
+    curl_easy_setopt(e, CURLOPT_HTTPHEADER, t->request_headers);
+
+    if (t->ws) {
+        /* no transfer timeout and no redirects; curl always uses HTTP/1.1 here */
+        curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "ws,wss");
+        curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, ws_on_write);
+        curl_easy_setopt(e, CURLOPT_READFUNCTION, ws_on_read);
+        curl_easy_setopt(e, CURLOPT_READDATA, t);
+        curl_easy_setopt(e, CURLOPT_UPLOAD, 1L); /* send through ws_on_read */
+        curl_easy_setopt(e, CURLOPT_WS_OPTIONS, (long)CURLWS_NOAUTOPONG);
+        curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
+        if (t->timeout > 0) t->ws->handshake_deadline = now_seconds() + t->timeout;
+        return;
+    }
+
+    curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "http,https");
+    curl_easy_setopt(e, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+    curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_body);
+    curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, ""); /* every decoder built in */
     if (c->http_version == GAB_HTTP_1_1) {
         curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
     } else {
@@ -286,10 +738,6 @@ static void configure(gab_client *c, transfer *t) {
         curl_easy_setopt(e, CURLOPT_MAXREDIRS, (long)t->max_redirects);
     }
 
-    if (c->ca_file) curl_easy_setopt(e, CURLOPT_CAINFO, c->ca_file); /* replaces the system store */
-    else curl_easy_setopt(e, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
-    if (c->pin) curl_easy_setopt(e, CURLOPT_PINNEDPUBLICKEY, c->pin);
-
     if (!strcmp(t->method, "HEAD")) {
         curl_easy_setopt(e, CURLOPT_NOBODY, 1L);
     } else if (strcmp(t->method, "GET") || t->has_body) {
@@ -299,12 +747,12 @@ static void configure(gab_client *c, transfer *t) {
         curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)t->body_length);
         curl_easy_setopt(e, CURLOPT_POSTFIELDS, t->body ? t->body : "");
     }
-    curl_easy_setopt(e, CURLOPT_HTTPHEADER, t->request_headers);
 }
 
-/* Completes a transfer: on_complete runs exactly once, then it is freed. */
-static void finish(gab_client *c, transfer *t, gab_error error, const char *message) {
-    if (error == GAB_OK) deliver_response(t);
+/* Completes a transfer: on_complete (on_close for a WebSocket, with code) runs
+ * exactly once, then it is freed. */
+static void finish_with_code(gab_client *c, transfer *t, gab_error error, int code, const char *message) {
+    if (error == GAB_OK && !t->ws) deliver_response(t);
     gab_metrics m;
     memset(&m, 0, sizeof m);
     if (t->easy) {
@@ -321,12 +769,18 @@ static void finish(gab_client *c, transfer *t, gab_error error, const char *mess
         m.bytes_sent = (uint64_t)sent;
         m.redirects = (uint32_t)redirects;
         m.reused_connection = error == GAB_OK && connects == 0;
-        curl_multi_remove_handle(c->multi, t->easy);
+        curl_multi_remove_handle(t->ws ? c->ws_multi : c->multi, t->easy);
     }
     m.bytes_received = t->bytes_received;
 
     pthread_mutex_lock(&c->lock);
     remove_id(c->live, &c->live_count, t->id);
+    for (ws_socket **p = &c->sockets; t->ws && *p; p = &(*p)->next) {
+        if (*p == t->ws) {
+            *p = t->ws->next;
+            break;
+        }
+    }
     pthread_mutex_unlock(&c->lock);
 
     for (transfer **p = &c->running; *p; p = &(*p)->next) {
@@ -335,8 +789,107 @@ static void finish(gab_client *c, transfer *t, gab_error error, const char *mess
             break;
         }
     }
-    if (t->callbacks.on_complete) t->callbacks.on_complete(t->callbacks.context, error, message ? message : "", &m);
+    if (t->ws) {
+        if (t->ws->callbacks.on_close) t->ws->callbacks.on_close(t->ws->callbacks.context, error, code, message ? message : "");
+    } else if (t->callbacks.on_complete) {
+        t->callbacks.on_complete(t->callbacks.context, error, message ? message : "", &m);
+    }
     transfer_free(t);
+}
+
+static void finish(gab_client *c, transfer *t, gab_error error, const char *message) {
+    finish_with_code(c, t, error, 1006, message); /* 1006: a WebSocket closed abnormally */
+}
+
+static int ws_close_code(gab_client *c, ws_socket *w) {
+    pthread_mutex_lock(&c->lock);
+    int code = w->close_code;
+    pthread_mutex_unlock(&c->lock);
+    return code;
+}
+
+/* Completes a WebSocket whose transfer ended (result), whose close handshake is
+ * done, or whose wait for the server's CLOSE ran out. */
+static void ws_complete(gab_client *c, transfer *t, CURLcode result) {
+    ws_socket *w = t->ws;
+    const char *detail = t->error[0] ? t->error : curl_easy_strerror(result);
+    char message[96];
+    if (!w->open && w->failure == GAB_ERR_HANDSHAKE) {
+        finish_with_code(c, t, GAB_ERR_HANDSHAKE, 101, w->failure_detail);
+    } else if (!w->open) {
+        long status = 0;
+        curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &status);
+        if (status > 0 && (result == CURLE_HTTP_RETURNED_ERROR || result == CURLE_OK)) {
+            snprintf(message, sizeof message, "WebSocket handshake answered with HTTP %ld", status);
+            finish_with_code(c, t, GAB_ERR_HANDSHAKE, (int)status, message);
+        } else {
+            finish(c, t, result == CURLE_OK ? GAB_ERR_PROTOCOL : map_error(result), result == CURLE_OK ? "no response" : detail);
+        }
+    } else if (w->failure && w->failure_code) {
+        finish_with_code(c, t, w->failure, w->failure_code, w->failure_detail);
+    } else if (w->failure) {
+        finish(c, t, w->failure, detail);
+    } else if (w->close_received) {
+        finish_with_code(c, t, GAB_OK, w->peer_code, w->peer_reason);
+    } else if (w->close_sent) { /* the server closed the connection, or did not answer in time */
+        finish_with_code(c, t, GAB_OK, w->sent_code, "");
+    } else if (ws_close_code(c, w)) { /* our CLOSE never got out in time */
+        finish_with_code(c, t, GAB_OK, ws_close_code(c, w), "");
+    } else if (result == CURLE_OK) {
+        finish(c, t, GAB_ERR_RECEIVE, "connection closed without a close frame");
+    } else {
+        finish(c, t, map_error(result), detail);
+    }
+}
+
+
+/* Timers and resumed uploads of every WebSocket. Returns how long the network
+ * thread may wait for activity, in milliseconds. */
+static int ws_service(gab_client *c) {
+    double now = now_seconds(), next = now + 1;
+    bool resumed = false;
+    for (transfer *t = c->running, *following; t; t = following) {
+        following = t->next;
+        ws_socket *w = t->ws;
+        if (!w) continue;
+        pthread_mutex_lock(&c->lock);
+        bool queued = w->out != NULL;
+        double close_deadline = w->close_deadline;
+        pthread_mutex_unlock(&c->lock);
+        if (w->done || (close_deadline && now >= close_deadline)) {
+            ws_complete(c, t, CURLE_OK);
+            continue;
+        }
+        if (w->handshake_deadline && now >= w->handshake_deadline) {
+            finish(c, t, GAB_ERR_TIMEOUT, "WebSocket handshake timed out");
+            continue;
+        }
+        if (w->pong_deadline && now >= w->pong_deadline && !w->close_sent && !w->close_received) {
+            char message[64];
+            snprintf(message, sizeof message, "no PONG within %g s", w->ping_interval);
+            finish(c, t, GAB_ERR_TIMEOUT, message);
+            continue;
+        }
+        if (w->next_ping && now >= w->next_ping) {
+            if (!w->ping_queued && !w->pong_deadline && !w->close_sent && !w->close_received) {
+                frame_push(&w->urgent, &w->urgent_tail, frame_make(CURLWS_PING, NULL, 0));
+                w->ping_queued = true;
+            }
+            w->next_ping = now + w->ping_interval;
+        }
+        if (w->paused && (w->urgent || w->sending_control || w->sending_message || queued)) {
+            w->paused = false;
+            curl_easy_pause(t->easy, CURLPAUSE_CONT);
+            resumed = true;
+        }
+        if (close_deadline && close_deadline < next) next = close_deadline;
+        if (w->handshake_deadline && w->handshake_deadline < next) next = w->handshake_deadline;
+        if (w->next_ping && w->next_ping < next) next = w->next_ping;
+        if (w->pong_deadline && w->pong_deadline < next) next = w->pong_deadline;
+    }
+    if (resumed) return 0;
+    double ms = (next - now) * 1000 + 1;
+    return ms < 0 ? 0 : ms > 1000 ? 1000 : (int)ms;
 }
 
 static transfer *find_running(gab_client *c, gab_task id) {
@@ -349,9 +902,11 @@ static transfer *find_running(gab_client *c, gab_task id) {
 
 static void client_free(gab_client *c) {
     curl_multi_cleanup(c->multi);
+    curl_multi_cleanup(c->ws_multi);
     pthread_mutex_destroy(&c->lock);
     free(c->live);
     free(c->cancels);
+    free(c->wait_fds);
     free(c->user_agent);
     free(c->ca_file);
     free(c->pin);
@@ -388,7 +943,7 @@ static void *network_main(void *arg) {
             configure(c, t);
             t->next = c->running;
             c->running = t;
-            if (curl_multi_add_handle(c->multi, t->easy) != CURLM_OK)
+            if (curl_multi_add_handle(t->ws ? c->ws_multi : c->multi, t->easy) != CURLM_OK)
                 finish(c, t, GAB_ERR_INTERNAL, "could not add transfer");
         }
         for (size_t i = 0; i < cancel_count; i++) {
@@ -402,18 +957,34 @@ static void *network_main(void *arg) {
             break;
         }
 
-        int still_running = 0;
-        curl_multi_perform(c->multi, &still_running);
-        CURLMsg *msg;
-        int left;
-        while ((msg = curl_multi_info_read(c->multi, &left))) {
-            if (msg->msg != CURLMSG_DONE) continue;
-            transfer *t = NULL;
-            curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&t);
-            CURLcode result = msg->data.result;
-            finish(c, t, map_error(result), result == CURLE_OK ? "" : (t->error[0] ? t->error : curl_easy_strerror(result)));
+        CURLM *multis[2] = {c->multi, c->ws_multi};
+        for (int i = 0; i < 2; i++) {
+            int still_running = 0;
+            curl_multi_perform(multis[i], &still_running);
+            CURLMsg *msg;
+            int left;
+            while ((msg = curl_multi_info_read(multis[i], &left))) {
+                if (msg->msg != CURLMSG_DONE) continue;
+                transfer *t = NULL;
+                curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&t);
+                CURLcode result = msg->data.result;
+                if (t->ws) ws_complete(c, t, result);
+                else finish(c, t, map_error(result), result == CURLE_OK ? "" : (t->error[0] ? t->error : curl_easy_strerror(result)));
+            }
         }
-        curl_multi_poll(c->multi, NULL, 0, 1000, NULL);
+        /* wait on the HTTP multi, with the WebSocket multi's sockets and timer added */
+        int timeout = ws_service(c);
+        long ws_timeout = -1;
+        curl_multi_timeout(c->ws_multi, &ws_timeout);
+        if (ws_timeout >= 0 && ws_timeout < timeout) timeout = (int)ws_timeout;
+        unsigned int fd_count = 0;
+        curl_multi_waitfds(c->ws_multi, NULL, 0, &fd_count);
+        if (fd_count > c->wait_cap) {
+            c->wait_cap = fd_count * 2;
+            c->wait_fds = realloc(c->wait_fds, c->wait_cap * sizeof *c->wait_fds);
+        }
+        if (fd_count && curl_multi_waitfds(c->ws_multi, c->wait_fds, c->wait_cap, &fd_count) != CURLM_OK) fd_count = 0;
+        curl_multi_poll(c->multi, c->wait_fds, fd_count, timeout, NULL);
     }
 
     pthread_mutex_lock(&c->lock);
@@ -430,7 +1001,10 @@ gab_client *gab_client_create(const gab_config *config) {
     gab_config cfg = config ? *config : gab_config_default();
     gab_client *c = calloc(1, sizeof *c);
     c->multi = curl_multi_init();
-    if (!c->multi) {
+    c->ws_multi = curl_multi_init();
+    if (!c->multi || !c->ws_multi) {
+        curl_multi_cleanup(c->multi);
+        curl_multi_cleanup(c->ws_multi);
         free(c);
         return NULL;
     }
@@ -440,6 +1014,7 @@ gab_client *gab_client_create(const gab_config *config) {
     c->ca_file = dup_or_null(cfg.ca_file);
     c->pin = dup_or_null(cfg.pinned_public_key);
     c->connect_timeout = cfg.connect_timeout > 0 ? cfg.connect_timeout : 15;
+    c->ws_ping_interval = cfg.ws_ping_interval > 0 ? cfg.ws_ping_interval : 0;
     c->http_version = cfg.http_version == GAB_HTTP_1_1 ? GAB_HTTP_1_1 : GAB_HTTP_AUTOMATIC;
     curl_multi_setopt(c->multi, CURLMOPT_MAX_HOST_CONNECTIONS,
                       (long)(cfg.max_connections_per_host ? cfg.max_connections_per_host : 6));
@@ -467,36 +1042,24 @@ void gab_client_destroy(gab_client *c) {
     client_free(c);
 }
 
-gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_callbacks *callbacks) {
-    if (!c || !request || !callbacks || !valid_url(request->url)) return 0;
-
-    transfer *t = calloc(1, sizeof *t);
-    t->method = strdup(request->method && *request->method ? request->method : "GET");
-    t->url = strdup(request->url);
-    t->timeout = request->timeout;
-    t->max_redirects = request->max_redirects;
-    t->callbacks = *callbacks;
-    if (request->body) {
-        t->has_body = true;
-        t->body_length = request->body_length;
-        t->body = malloc(request->body_length ? request->body_length : 1);
-        memcpy(t->body, request->body, request->body_length);
-    }
-    bool has_content_type = false;
+/* Request headers as a curl list; *has_content_type tells whether one names Content-Type. */
+static struct curl_slist *header_list(const gab_request *request, bool *has_content_type, const char *skip) {
+    struct curl_slist *list = NULL;
     for (size_t i = 0; i < request->header_count; i++) {
         const gab_header *h = &request->headers[i];
-        if (!h->name || !h->value) continue;
-        if (!strcasecmp(h->name, "Content-Type")) has_content_type = true;
+        if (!h->name || !h->value || (skip && !strcasecmp(h->name, skip))) continue;
+        if (!strcasecmp(h->name, "Content-Type")) *has_content_type = true;
         size_t n = strlen(h->name) + strlen(h->value) + 3;
         char *line = malloc(n);
         snprintf(line, n, "%s: %s", h->name, h->value);
-        t->request_headers = curl_slist_append(t->request_headers, line);
+        list = curl_slist_append(list, line);
         free(line);
     }
-    /* curl would otherwise label every body application/x-www-form-urlencoded */
-    if ((t->has_body || !strcmp(t->method, "POST")) && !has_content_type)
-        t->request_headers = curl_slist_append(t->request_headers, "Content-Type:");
+    return list;
+}
 
+/* Hands a new transfer to the network thread; returns its id, or 0 when the client is stopping. */
+static gab_task enqueue(gab_client *c, transfer *t) {
     pthread_mutex_lock(&c->lock);
     if (c->stopping) {
         pthread_mutex_unlock(&c->lock);
@@ -507,10 +1070,40 @@ gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_c
     t->next = c->queued;
     c->queued = t;
     push_id(&c->live, &c->live_count, &c->live_cap, t->id);
+    if (t->ws) {
+        t->ws->id = t->id;
+        t->ws->next = c->sockets;
+        c->sockets = t->ws;
+    }
     gab_task id = t->id;
     pthread_mutex_unlock(&c->lock);
     curl_multi_wakeup(c->multi);
     return id;
+}
+
+gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_callbacks *callbacks) {
+    if (!c || !request || !callbacks) return 0;
+    char *url = checked_url(request->url, false);
+    if (!url) return 0;
+
+    transfer *t = calloc(1, sizeof *t);
+    t->method = strdup(request->method && *request->method ? request->method : "GET");
+    t->url = url;
+    t->timeout = request->timeout;
+    t->max_redirects = request->max_redirects;
+    t->callbacks = *callbacks;
+    if (request->body) {
+        t->has_body = true;
+        t->body_length = request->body_length;
+        t->body = malloc(request->body_length ? request->body_length : 1);
+        memcpy(t->body, request->body, request->body_length);
+    }
+    bool has_content_type = false;
+    t->request_headers = header_list(request, &has_content_type, NULL);
+    /* curl would otherwise label every body application/x-www-form-urlencoded */
+    if ((t->has_body || !strcmp(t->method, "POST")) && !has_content_type)
+        t->request_headers = curl_slist_append(t->request_headers, "Content-Type:");
+    return enqueue(c, t);
 }
 
 bool gab_client_cancel(gab_client *c, gab_task task) {
@@ -527,4 +1120,65 @@ bool gab_client_cancel(gab_client *c, gab_task task) {
     pthread_mutex_unlock(&c->lock);
     if (live) curl_multi_wakeup(c->multi);
     return live;
+}
+
+
+/* ---- WebSockets ----------------------------------------------------------------- */
+
+gab_task gab_ws_open(gab_client *c, const gab_request *request, const gab_ws_callbacks *callbacks) {
+    if (!c || !request || !callbacks) return 0;
+    char *url = checked_url(request->url, true);
+    if (!url) return 0;
+    transfer *t = calloc(1, sizeof *t);
+    t->method = strdup("GET");
+    t->url = url;
+    t->timeout = request->timeout;
+    bool has_content_type = false;
+    t->ws = calloc(1, sizeof *t->ws);
+    /* our own key, so that the answer can be checked (curl does not check it) */
+    unsigned char nonce[16], digest[SHA_DIGEST_LENGTH];
+    char key[32], line[64], text[96];
+    if (RAND_bytes(nonce, sizeof nonce) != 1) {
+        free(t->ws);
+        t->ws = NULL;
+        transfer_free(t);
+        return 0;
+    }
+    EVP_EncodeBlock((unsigned char *)key, nonce, sizeof nonce);
+    snprintf(text, sizeof text, "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key);
+    SHA1((const unsigned char *)text, strlen(text), digest);
+    EVP_EncodeBlock((unsigned char *)t->ws->accept, digest, sizeof digest);
+    snprintf(line, sizeof line, "Sec-WebSocket-Key: %s", key);
+    t->request_headers = curl_slist_append(header_list(request, &has_content_type, "Sec-WebSocket-Key"), line);
+    t->ws->callbacks = *callbacks;
+    t->ws->client = c;
+    t->ws->ping_interval = c->ws_ping_interval;
+    return enqueue(c, t);
+}
+
+/* Appends a frame to a live socket's queue; closing marks it as the last one. Takes f. */
+static bool ws_enqueue(gab_client *c, gab_task id, ws_frame *f, bool closing) {
+    pthread_mutex_lock(&c->lock);
+    ws_socket *w = c->sockets;
+    while (w && w->id != id) w = w->next;
+    bool ok = w && !w->closing && !c->stopping;
+    if (ok) {
+        frame_push(&w->out, &w->out_tail, f);
+        if (closing) ws_mark_closing(w, f->length >= 2 ? (f->data[0] << 8 | f->data[1]) : 0);
+    }
+    pthread_mutex_unlock(&c->lock);
+    if (ok) curl_multi_wakeup(c->multi);
+    else free(f);
+    return ok;
+}
+
+bool gab_ws_send(gab_client *c, gab_task ws, gab_ws_type type, const void *data, size_t length) {
+    if (!c || !ws || (type != GAB_WS_TEXT && type != GAB_WS_BINARY) || (!data && length)) return false;
+    return ws_enqueue(c, ws, frame_make(type == GAB_WS_TEXT ? CURLWS_TEXT : CURLWS_BINARY, data, length), false);
+}
+
+bool gab_ws_close(gab_client *c, gab_task ws, int code, const char *reason) {
+    if (!code) code = 1000;
+    if (!c || !ws || !close_code_valid(code)) return false;
+    return ws_enqueue(c, ws, close_frame(code, reason), true);
 }

@@ -8,6 +8,8 @@
  *
  *     on_response (once, at most)  ->  on_data (zero or more)  ->  on_complete (exactly once)
  *
+ * WebSockets (gab_ws_open) run on the same thread; see the WebSockets section.
+ *
  * Do not call gab_client_destroy from inside a callback.
  *
  * TLS: by default certificates are verified against the operating system's
@@ -48,6 +50,7 @@ typedef enum gab_error {
     GAB_ERR_RECEIVE = 9,            /**< receiving the response failed */
     GAB_ERR_PROTOCOL = 10,          /**< malformed or unsupported response */
     GAB_ERR_INTERNAL = 11,          /**< anything else */
+    GAB_ERR_HANDSHAKE = 12,         /**< WebSocket handshake refused or invalid; on_close's code is the HTTP status */
 } gab_error;
 
 /** One HTTP header line. */
@@ -70,8 +73,10 @@ typedef struct gab_config {
     const char *ca_file;             /**< PEM bundle replacing the system trust store, or NULL */
     const char *pinned_public_key;   /**< "sha256//<base64>[;sha256//...]" or NULL */
     double connect_timeout;          /**< seconds; 0: 15 */
-    uint32_t max_connections_per_host; /**< 0: 6; HTTP/2 sends parallel requests over one connection */
+    uint32_t max_connections_per_host; /**< 0: 6; HTTP/2 sends parallel requests over one connection; WebSockets do not count */
     gab_http_version http_version;   /**< 0: GAB_HTTP_AUTOMATIC */
+    double ws_ping_interval;         /**< seconds between WebSocket PINGs; a socket fails with GAB_ERR_TIMEOUT
+                                          when no PONG arrives before the next one is due. 0: no PINGs */
 } gab_config;
 
 /** Default settings: system trust store, 15 s connect timeout, 6 connections per host,
@@ -143,6 +148,66 @@ gab_task gab_client_start(gab_client *client, const gab_request *request, const 
 /** Cancels a running request; its on_complete follows with GAB_ERR_CANCELLED.
  *  Returns false when the task is unknown or already finished. */
 bool gab_client_cancel(gab_client *client, gab_task task);
+
+/* ---- WebSockets --------------------------------------------------------- */
+
+/*
+ * A WebSocket (RFC 6455) is one more transfer on the client's network thread.
+ * Its callbacks run there, one at a time, in this order:
+ *
+ *     on_open (once, at most)  ->  on_message (zero or more)  ->  on_close (exactly once)
+ *
+ * PINGs from the server are answered automatically. Messages are sent in
+ * frames of 64 KiB, so control frames are not held up by large messages. A
+ * message larger than 16 MiB closes the socket with code 1009 and
+ * GAB_ERR_PROTOCOL; text that is not UTF-8 with 1007. A dead connection is
+ * noticed only through ws_ping_interval. Sending has no backpressure. WebSockets
+ * always use HTTP/1.1, also over TLS, and each has a connection of its own for
+ * its whole life; sockets do not count toward max_connections_per_host. There is no compression
+ * (permessage-deflate) and no reconnect: open a new socket instead.
+ */
+
+/** Type of a WebSocket message. */
+typedef enum gab_ws_type {
+    GAB_WS_TEXT = 1,                 /**< UTF-8 text */
+    GAB_WS_BINARY = 2,               /**< bytes */
+} gab_ws_type;
+
+/** Callbacks of one WebSocket. They run on the network thread, one at a time. */
+typedef struct gab_ws_callbacks {
+    void *context;                   /**< passed to every callback */
+    /** The handshake succeeded (status 101); pointers are valid only during the call. */
+    void (*on_open)(void *context, const gab_response *response);
+    /** One whole message, its fragments joined; data is valid only during the call. */
+    void (*on_message)(void *context, gab_ws_type type, const void *data, size_t length);
+    /** Always called exactly once, last. GAB_OK after a close handshake: code and reason
+     *  are the server's (1005 when it sent no code), or ours when the server closed the
+     *  connection without answering our CLOSE. Otherwise the socket failed and reason is
+     *  a readable detail; code is 1006, or with GAB_ERR_PROTOCOL the code we closed with
+     *  (1002 bad close frame, 1007 text not UTF-8, 1009 message too big), or with
+     *  GAB_ERR_HANDSHAKE the HTTP status (101 when the 101 answer was invalid). */
+    void (*on_close)(void *context, gab_error error, int code, const char *reason);
+} gab_ws_callbacks;
+
+/** Opens a WebSocket. The URL is ws://, wss://, http:// or https:// (the last two
+ *  are sent as ws:// and wss://). Headers are sent with the handshake; method,
+ *  body and max_redirects are ignored. The request timeout covers only the
+ *  handshake; an open socket has no time limit (see ws_ping_interval).
+ *  Returns 0 without calling any callback when the client, request or URL is
+ *  invalid. Close with gab_ws_close, or abort at once with gab_client_cancel. */
+gab_task gab_ws_open(gab_client *client, const gab_request *request, const gab_ws_callbacks *callbacks);
+
+/** Queues a message; messages are sent in the order queued, also before the socket
+ *  is open. Data is copied before returning. Thread safe. Returns false when the
+ *  socket is unknown, closing or finished, or the type is invalid. */
+bool gab_ws_send(gab_client *client, gab_task ws, gab_ws_type type, const void *data, size_t length);
+
+/** Starts the close handshake after the messages already queued: sends a CLOSE
+ *  frame with code (0: 1000) and reason (NULL: none, cut to 123 bytes), then
+ *  waits up to 2 s for the server's CLOSE before finishing with on_close. Thread
+ *  safe. Returns false when the socket is unknown, already closing or finished, or
+ *  the code is not one a client may send (1000-1003, 1007-1014, 3000-4999). */
+bool gab_ws_close(gab_client *client, gab_task ws, int code, const char *reason);
 
 /* ---- misc --------------------------------------------------------------- */
 

@@ -43,6 +43,9 @@ public final class Gabriel: @unchecked Sendable {
         public var maxConnectionsPerHost = 6
         /// HTTP/2 when the server offers it, or `.http1` to always use HTTP/1.1.
         public var httpVersion: HTTPVersion = .automatic
+        /// Seconds between PINGs on each WebSocket; 0 sends none. A socket fails
+        /// with a `.timeout` error when no PONG arrives before the next PING is due.
+        public var webSocketPingInterval: TimeInterval = 0
 
         /// Defaults for everything; change fields afterwards.
         public init() {}
@@ -60,7 +63,7 @@ public final class Gabriel: @unchecked Sendable {
 
     /// The settings this client was created with.
     public let configuration: Configuration
-    private let raw: OpaquePointer
+    let raw: OpaquePointer
     let refreshes = SingleFlight()
     let acceptLanguage = preferredLanguagesHeader()
 
@@ -82,6 +85,7 @@ public final class Gabriel: @unchecked Sendable {
         config.connect_timeout = configuration.connectTimeout
         config.max_connections_per_host = UInt32(max(1, configuration.maxConnectionsPerHost))
         config.http_version = configuration.httpVersion == .http1 ? GAB_HTTP_1_1 : GAB_HTTP_AUTOMATIC
+        config.ws_ping_interval = max(0, configuration.webSocketPingInterval)
         // the C client copies the strings
         raw = withOptionalCString(configuration.userAgent) { agent in
             withOptionalCString(configuration.caFile) { ca in
@@ -152,7 +156,7 @@ extension Gabriel {
     public struct Request: Sendable {
         /// HTTP method.
         public var method: Method
-        /// Absolute http or https URL, query included.
+        /// Absolute http or https URL, query included (ws or wss for ``Gabriel/webSocket(for:)``).
         public var url: URL
         /// Headers in the order they are sent.
         public var headers: [Header] = []
@@ -433,13 +437,18 @@ private func call(_ context: UnsafeMutableRawPointer?) -> Call {
 }
 
 private func callOnResponse(_ context: UnsafeMutableRawPointer?, _ response: UnsafePointer<gab_response>?) {
-    let r = response!.pointee
-    let headers = (0..<r.header_count).map {
-        Gabriel.Header(name: String(cString: r.headers[$0].name), value: String(cString: r.headers[$0].value))
+    call(context).didReceive(Gabriel.Response(response!.pointee))
+}
+
+extension Gabriel.Response {
+    /// A response head from the C client, with an empty body.
+    init(_ r: gab_response) {
+        let headers = (0..<r.header_count).map {
+            Gabriel.Header(name: String(cString: r.headers[$0].name), value: String(cString: r.headers[$0].value))
+        }
+        self.init(status: Int(r.status), headers: headers, body: Data(), url: URL(string: String(cString: r.url)),
+                  httpVersion: Int(r.http_version), metrics: .zero)
     }
-    call(context).didReceive(Gabriel.Response(status: Int(r.status), headers: headers, body: Data(),
-                                              url: URL(string: String(cString: r.url)),
-                                              httpVersion: Int(r.http_version), metrics: .zero))
 }
 
 private func callOnData(_ context: UnsafeMutableRawPointer?, _ data: UnsafeRawPointer?, _ length: Int) {
@@ -475,6 +484,7 @@ extension Gabriel.Error.Kind {
         case GAB_ERR_SEND: self = .send
         case GAB_ERR_RECEIVE: self = .receive
         case GAB_ERR_PROTOCOL: self = .protocolError
+        case GAB_ERR_HANDSHAKE: self = .http
         default: self = .internal
         }
     }

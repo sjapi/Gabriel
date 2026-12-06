@@ -23,6 +23,11 @@
  *   /flaky/<key>/<n>   503 for the first n requests with that key (0-63), then 200 "attempt <i>"
  *   /retry-after/<key>/<s>  first request 429 with Retry-After: <s>, then 200
  *   /json              {"id":42,"full_name":"Anna","created_at":"2026-12-05T10:00:00Z"}
+ *   /ws?...            WebSocket echo over HTTP/1.1; options (ping, headers, fragments,
+ *                      close=<code>, silent, slow, drop, noread, deaf,
+ *                      badaccept, noupgrade, close1byte,
+ *                      badutf8, badreason, auth=<token>) are described in test_server.c
+ *   /ws-reject         401 instead of a WebSocket handshake
  *
  * HTTP/2-only routes (/h2/rst, /h2/refuse, /h2/goaway, ...) are listed in test_server.c.
  */
@@ -46,6 +51,14 @@ uint32_t ts_server_connections(const ts_server *server);
 uint32_t ts_server_resumed_sessions(const ts_server *server);
 /* Requests seen so far with this key (0-63) by /flaky, /retry-after and the /h2 routes. */
 uint32_t ts_server_hits(const ts_server *server, int key);
+/* PING frames received by /ws so far. */
+uint32_t ts_server_ws_pings(const ts_server *server);
+/* PONG frames received by /ws so far. */
+uint32_t ts_server_ws_pongs(const ts_server *server);
+/* /ws connections currently open. */
+int ts_server_ws_open(const ts_server *server);
+/* Status code of the last CLOSE frame /ws received from a client; 0 before any. */
+int ts_server_ws_close_code(const ts_server *server);
 void ts_server_stop(ts_server *server);
 
 #endif

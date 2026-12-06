@@ -46,6 +46,11 @@ source: the C core, libcurl, OpenSSL and nghttp2 (HTTP/2).
 - <doc:SigningIn>
 - ``Gabriel/Auth``
 
+### Real-Time Messages
+
+- <doc:WebSockets>
+- ``Gabriel/WebSocket``
+
 ### Files and Testing
 
 - <doc:Downloads>
