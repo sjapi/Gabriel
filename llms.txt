@@ -16,6 +16,7 @@ Things agents get wrong:
 - [Getting Started](https://sjapi.github.io/Gabriel/llms/GettingStarted.md): Add the package, create a client and make your first requests.
 - [Errors and Retries](https://sjapi.github.io/Gabriel/llms/ErrorsAndRetries.md): One error type, and retries that are safe by default.
 - [Authentication](https://sjapi.github.io/Gabriel/llms/SigningIn.md): Bearer tokens with refresh, basic auth and API keys.
+- [WebSockets](https://sjapi.github.io/Gabriel/llms/WebSockets.md): Keep a connection open and exchange messages both ways.
 - [Downloads](https://sjapi.github.io/Gabriel/llms/Downloads.md): Save large responses straight to a file.
 - [Testing](https://sjapi.github.io/Gabriel/llms/Testing.md): Test code that uses Gabriel without a network.
 - [Apple Platform Limits](https://sjapi.github.io/Gabriel/llms/AppleLimits.md): What Gabriel does not get from the system, and what to do about it.

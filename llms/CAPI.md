@@ -36,6 +36,14 @@ TLS certificates are verified against the system trust store unless
 HTTPS uses HTTP/2 when the server offers it; set `gab_config.http_version` to
 `GAB_HTTP_1_1` to always use HTTP/1.1.
 
+WebSockets are transfers on the same thread. `gab_ws_open` takes a request
+and `gab_ws_callbacks`; `gab_ws_send` queues a message from any thread, and
+`gab_ws_close` starts the close handshake:
+
+```text
+on_open (at most once)  ->  on_message (zero or more)  ->  on_close (exactly once)
+```
+
 The C reference is generated from the comments in `gabriel.h`:
 
 - `CGabriel`

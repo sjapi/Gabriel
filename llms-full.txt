@@ -255,6 +255,98 @@ let api = Gabriel(baseURL: url) {
 
 ---
 
+# WebSockets
+
+Keep a connection open and exchange messages both ways.
+
+`Gabriel.webSocket(_:query:headers:)` opens a WebSocket like the verbs open
+a request: the path is relative to the base URL (`https` becomes `wss`), and
+the handshake carries the client's headers and auth.
+
+```swift
+let api = Gabriel(baseURL: URL(string: "https://api.example.com/v1")!) {
+    $0.auth = .bearer(token: { await session.accessToken })
+    $0.webSocketPingInterval = 30
+}
+
+let socket = try await api.webSocket("chat")    // wss://api.example.com/v1/chat
+try await socket.send("hello")
+try await socket.send(Data([0x01, 0x02]))
+
+for try await message in socket.messages {
+    switch message {
+    case .text(let text): print("text:", text)
+    case .data(let data): print("\(data.count) bytes")
+    }
+}
+// the loop ends when either side closes the socket
+print("closed:", socket.closeCode ?? 0, socket.closeReason ?? "")
+```
+
+Messages arrive whole, however the server splits them into frames. A message
+larger than 16 MiB closes the socket with code 1009 and an error, and text
+that is not valid UTF-8 closes it with 1007.
+
+`send` has no backpressure: it queues the message and returns at once, and
+the queue has no limit. When you send a lot, for example a file, pace it
+yourself, such as by waiting for the server to confirm each part.
+
+## Closing
+
+Close from anywhere, for example when a screen goes away. Messages already
+sent go out first, then the loop that reads `Gabriel.WebSocket.messages`
+ends normally:
+
+```swift
+await socket.close()                                  // code 1000
+try await socket.close(code: 4000, reason: "logged out")
+```
+
+`Gabriel.WebSocket.close(code:reason:)` throws for a code a client may not
+send, such as 1006, and leaves the socket open. Called from a task that is
+already cancelled, `close` drops the connection without a close handshake.
+
+When the server closes, the loop also ends normally and
+`Gabriel.WebSocket.closeCode` and `Gabriel.WebSocket.closeReason` tell
+why. After your own close, the code is the server's answer, or your own code
+when the server just closes the connection or does not answer within 2
+seconds. Cancelling the task that reads the messages, or releasing the socket,
+drops the connection at once without a close handshake.
+
+## Errors
+
+- A server that answers the handshake with another status than 101 makes
+  `Gabriel.webSocket(_:query:headers:)` throw a `Gabriel.Error` of kind
+  `.http` with that status. After a 401, a bearer token is refreshed once,
+  as for requests.
+- `Gabriel.Configuration.timeout` limits only the handshake; an open socket
+  has no time limit.
+- A connection that dies silently, as on a phone that loses its network, is
+  noticed only through `Gabriel.Configuration.webSocketPingInterval`: a PING
+  goes out at that interval, and when no PONG arrives within one more
+  interval, the messages loop throws an error of kind `.timeout`. Without it,
+  a dead connection can look open for a long time. Large messages are sent in
+  pieces of 64 KiB, so a PING never waits behind a whole message.
+- A connection lost without a close handshake throws kind `.receive`.
+- A server that breaks the protocol (a wrong handshake, an invalid close
+  code, text that is not UTF-8, a message over 16 MiB) makes the loop throw
+  kind `.protocolError`; `Gabriel.WebSocket.closeCode` is then 1002, 1007 or
+  1009. A handshake whose `Sec-WebSocket-Accept` does not match throws kind
+  `.http` with status 101.
+
+Gabriel never reconnects: what to resend and how long to wait depends on the
+app. Open a new socket when the loop throws, with a growing delay between
+attempts. iOS suspends sockets soon after an app leaves the foreground (see
+[Apple Platform Limits](https://sjapi.github.io/Gabriel/llms/AppleLimits.md)), so expect to reconnect when it comes back.
+
+WebSockets always use HTTP/1.1, also when the server offers HTTP/2, and each
+one keeps a connection of its own. Sockets do not count toward
+`Gabriel.Configuration.maxConnectionsPerHost`: open sockets never hold up
+requests to the same host, and there is no limit on sockets. Compression
+(permessage-deflate) is not supported.
+
+---
+
 # Downloads
 
 Save large responses straight to a file.
@@ -376,6 +468,14 @@ TLS certificates are verified against the system trust store unless
 `gab_config.ca_file` names a PEM bundle; `pinned_public_key` adds pinning.
 HTTPS uses HTTP/2 when the server offers it; set `gab_config.http_version` to
 `GAB_HTTP_1_1` to always use HTTP/1.1.
+
+WebSockets are transfers on the same thread. `gab_ws_open` takes a request
+and `gab_ws_callbacks`; `gab_ws_send` queues a message from any thread, and
+`gab_ws_close` starts the close handshake:
+
+```text
+on_open (at most once)  ->  on_message (zero or more)  ->  on_close (exactly once)
+```
 
 The C reference is generated from the comments in `gabriel.h`:
 
@@ -671,6 +771,15 @@ var userAgent: String?
 ```
 
 `User-Agent` header; nil sends "Gabriel/<version>".
+
+##### Gabriel.Configuration.webSocketPingInterval
+
+```swift
+var webSocketPingInterval: TimeInterval
+```
+
+Seconds between PINGs on each WebSocket; 0 sends none. A socket fails
+with a `.timeout` error when no PONG arrives before the next PING is due.
 
 #### Gabriel.Error
 
@@ -1298,7 +1407,7 @@ Whole transfer, seconds; 0 means no limit.
 var url: URL
 ```
 
-Absolute http or https URL, query included.
+Absolute http or https URL, query included (ws or wss for `Gabriel.webSocket(for:)`).
 
 ##### Gabriel.Request.value(forHeader:)
 
@@ -1486,6 +1595,127 @@ typealias Transport = (Gabriel.Request) async throws -> Gabriel.Response
 Sends a request somewhere; the default goes over the network.
 Replace it in tests: `$0.transport = { request in Gabriel.Response(body: json) }`.
 
+#### Gabriel.WebSocket
+
+```swift
+final class WebSocket
+```
+
+An open WebSocket connection. Get one from `Gabriel.webSocket(_:query:headers:)`.
+
+Send with `send(_:)-(String)` and `send(_:)-(Data)`, read `messages` and
+finish with `close()`. Cancelling the task that reads
+`messages`, or releasing the socket, drops the connection at once.
+The socket never reconnects: open a new one when it fails.
+
+##### Gabriel.WebSocket.Message
+
+```swift
+enum Message
+```
+
+One whole message; fragments are joined.
+
+##### Gabriel.WebSocket.Message.data(_:)
+
+```swift
+case data(Data)
+```
+
+A binary message.
+
+##### Gabriel.WebSocket.Message.text(_:)
+
+```swift
+case text(String)
+```
+
+A text message.
+
+##### Gabriel.WebSocket.close()
+
+```swift
+func close() async
+```
+
+Closes with code 1000 (normal closure): sends the messages already
+queued, then a CLOSE frame, and waits up to 2 seconds for the server's.
+Returns once the socket is closed; does nothing more when it already is.
+From a cancelled task it drops the connection without a close handshake.
+
+##### Gabriel.WebSocket.close(code:reason:)
+
+```swift
+func close(code: Int, reason: String = "") async throws
+```
+
+Closes with your own code and reason, like `close()`. `code` must be one
+a client may send: 1000-1003, 1007-1014 or 3000-4999; any other throws
+`Gabriel.Error` of kind `.invalidArgument` and leaves the socket open.
+`reason` is cut to 123 bytes.
+
+##### Gabriel.WebSocket.closeCode
+
+```swift
+var closeCode: Int? { get }
+```
+
+The close code once the socket has closed, nil while it is open. After a
+close handshake it is the server's code (1005 if it sent none). After your
+own close it is your code when the server closed the connection without
+answering. 1002, 1007 or 1009 when the server broke the protocol (bad close
+frame, text that is not UTF-8, message over 16 MiB); 1006 when the
+connection failed or was cancelled.
+
+##### Gabriel.WebSocket.closeReason
+
+```swift
+var closeReason: String? { get }
+```
+
+The server's close reason, or the error detail when the connection failed;
+nil while the socket is open.
+
+##### Gabriel.WebSocket.messages
+
+```swift
+var messages: AsyncThrowingStream<Gabriel.WebSocket.Message, any Error> { get }
+```
+
+Messages as they arrive. The sequence ends normally after a close
+handshake (see `closeCode`) and throws when the connection fails:
+`Gabriel.Error`, or `CancellationError` when cancelled. Messages that
+arrive while nobody reads are kept until read. Iterate from one task at
+a time; breaking out of the loop leaves the socket open.
+
+##### Gabriel.WebSocket.response
+
+```swift
+let response: Gabriel.Response
+```
+
+The handshake response (status 101) with its headers.
+
+##### Gabriel.WebSocket.send(_:)
+
+```swift
+func send(_ data: Data) async throws
+```
+
+Queues a binary message and returns at once; there is no backpressure and
+no limit on the queue. Messages go out in the order queued. Throws when
+the socket is closing or closed.
+
+##### Gabriel.WebSocket.send(_:)
+
+```swift
+func send(_ text: String) async throws
+```
+
+Queues a text message and returns at once; there is no backpressure and
+no limit on the queue. Messages go out in the order queued. Throws when
+the socket is closing or closed.
+
 #### Gabriel.configuration
 
 ```swift
@@ -1641,6 +1871,30 @@ static var version: String { get }
 
 "Gabriel/0.1.0 libcurl/x.y.z OpenSSL/x.y.z ..."
 
+#### Gabriel.webSocket(_:query:headers:)
+
+```swift
+func webSocket(_ path: String, query: Gabriel.Query = [:], headers: [String : String] = [:]) async throws -> Gabriel.WebSocket
+```
+
+Opens a WebSocket to `path`, relative to the base URL like the verbs:
+`http` and `https` URLs are sent as `ws` and `wss`. The handshake carries
+the client's default headers and auth, goes through `onRequest`, and a 401
+refreshes a bearer token once. `Configuration.timeout` limits only the
+handshake; only `Configuration.webSocketPingInterval` notices a dead
+connection. Sockets do not count toward `Configuration.maxConnectionsPerHost`. Throws `Gabriel.Error` (kind `.http`) when the server answers
+without switching protocols. Goes over the network even when a stub
+transport is set.
+
+#### Gabriel.webSocket(for:)
+
+```swift
+func webSocket(for request: Gabriel.Request) async throws -> Gabriel.WebSocket
+```
+
+Low level: opens a WebSocket with the request as is (`ws`, `wss`, `http` or
+`https` URL; method and body are ignored). No base URL, auth or hooks.
+
 #### JSONDecoder.gabriel
 
 ```swift
@@ -1673,6 +1927,8 @@ ISO 8601 dates; keys as written.
  * time, in this order for each request:
  *
  *     on_response (once, at most)  ->  on_data (zero or more)  ->  on_complete (exactly once)
+ *
+ * WebSockets (gab_ws_open) run on the same thread; see the WebSockets section.
  *
  * Do not call gab_client_destroy from inside a callback.
  *
@@ -1714,6 +1970,7 @@ typedef enum gab_error {
     GAB_ERR_RECEIVE = 9,            /**< receiving the response failed */
     GAB_ERR_PROTOCOL = 10,          /**< malformed or unsupported response */
     GAB_ERR_INTERNAL = 11,          /**< anything else */
+    GAB_ERR_HANDSHAKE = 12,         /**< WebSocket handshake refused or invalid; on_close's code is the HTTP status */
 } gab_error;
 
 /** One HTTP header line. */
@@ -1736,8 +1993,10 @@ typedef struct gab_config {
     const char *ca_file;             /**< PEM bundle replacing the system trust store, or NULL */
     const char *pinned_public_key;   /**< "sha256//<base64>[;sha256//...]" or NULL */
     double connect_timeout;          /**< seconds; 0: 15 */
-    uint32_t max_connections_per_host; /**< 0: 6; HTTP/2 sends parallel requests over one connection */
+    uint32_t max_connections_per_host; /**< 0: 6; HTTP/2 sends parallel requests over one connection; WebSockets do not count */
     gab_http_version http_version;   /**< 0: GAB_HTTP_AUTOMATIC */
+    double ws_ping_interval;         /**< seconds between WebSocket PINGs; a socket fails with GAB_ERR_TIMEOUT
+                                          when no PONG arrives before the next one is due. 0: no PINGs */
 } gab_config;
 
 /** Default settings: system trust store, 15 s connect timeout, 6 connections per host,
@@ -1809,6 +2068,66 @@ gab_task gab_client_start(gab_client *client, const gab_request *request, const 
 /** Cancels a running request; its on_complete follows with GAB_ERR_CANCELLED.
  *  Returns false when the task is unknown or already finished. */
 bool gab_client_cancel(gab_client *client, gab_task task);
+
+/* ---- WebSockets --------------------------------------------------------- */
+
+/*
+ * A WebSocket (RFC 6455) is one more transfer on the client's network thread.
+ * Its callbacks run there, one at a time, in this order:
+ *
+ *     on_open (once, at most)  ->  on_message (zero or more)  ->  on_close (exactly once)
+ *
+ * PINGs from the server are answered automatically. Messages are sent in
+ * frames of 64 KiB, so control frames are not held up by large messages. A
+ * message larger than 16 MiB closes the socket with code 1009 and
+ * GAB_ERR_PROTOCOL; text that is not UTF-8 with 1007. A dead connection is
+ * noticed only through ws_ping_interval. Sending has no backpressure. WebSockets
+ * always use HTTP/1.1, also over TLS, and each has a connection of its own for
+ * its whole life; sockets do not count toward max_connections_per_host. There is no compression
+ * (permessage-deflate) and no reconnect: open a new socket instead.
+ */
+
+/** Type of a WebSocket message. */
+typedef enum gab_ws_type {
+    GAB_WS_TEXT = 1,                 /**< UTF-8 text */
+    GAB_WS_BINARY = 2,               /**< bytes */
+} gab_ws_type;
+
+/** Callbacks of one WebSocket. They run on the network thread, one at a time. */
+typedef struct gab_ws_callbacks {
+    void *context;                   /**< passed to every callback */
+    /** The handshake succeeded (status 101); pointers are valid only during the call. */
+    void (*on_open)(void *context, const gab_response *response);
+    /** One whole message, its fragments joined; data is valid only during the call. */
+    void (*on_message)(void *context, gab_ws_type type, const void *data, size_t length);
+    /** Always called exactly once, last. GAB_OK after a close handshake: code and reason
+     *  are the server's (1005 when it sent no code), or ours when the server closed the
+     *  connection without answering our CLOSE. Otherwise the socket failed and reason is
+     *  a readable detail; code is 1006, or with GAB_ERR_PROTOCOL the code we closed with
+     *  (1002 bad close frame, 1007 text not UTF-8, 1009 message too big), or with
+     *  GAB_ERR_HANDSHAKE the HTTP status (101 when the 101 answer was invalid). */
+    void (*on_close)(void *context, gab_error error, int code, const char *reason);
+} gab_ws_callbacks;
+
+/** Opens a WebSocket. The URL is ws://, wss://, http:// or https:// (the last two
+ *  are sent as ws:// and wss://). Headers are sent with the handshake; method,
+ *  body and max_redirects are ignored. The request timeout covers only the
+ *  handshake; an open socket has no time limit (see ws_ping_interval).
+ *  Returns 0 without calling any callback when the client, request or URL is
+ *  invalid. Close with gab_ws_close, or abort at once with gab_client_cancel. */
+gab_task gab_ws_open(gab_client *client, const gab_request *request, const gab_ws_callbacks *callbacks);
+
+/** Queues a message; messages are sent in the order queued, also before the socket
+ *  is open. Data is copied before returning. Thread safe. Returns false when the
+ *  socket is unknown, closing or finished, or the type is invalid. */
+bool gab_ws_send(gab_client *client, gab_task ws, gab_ws_type type, const void *data, size_t length);
+
+/** Starts the close handshake after the messages already queued: sends a CLOSE
+ *  frame with code (0: 1000) and reason (NULL: none, cut to 123 bytes), then
+ *  waits up to 2 s for the server's CLOSE before finishing with on_close. Thread
+ *  safe. Returns false when the socket is unknown, already closing or finished, or
+ *  the code is not one a client may send (1000-1003, 1007-1014, 3000-4999). */
+bool gab_ws_close(gab_client *client, gab_task ws, int code, const char *reason);
 
 /* ---- misc --------------------------------------------------------------- */
 
