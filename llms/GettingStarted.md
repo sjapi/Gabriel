@@ -4,12 +4,12 @@ Add the package, create a client and make your first requests.
 
 ## Add the package
 
-Gabriel links curl and OpenSSL built from source. Build them once:
+Gabriel links curl, OpenSSL and nghttp2 built from source. Build them once:
 
 ```sh
 git clone https://github.com/sjapi/Gabriel.git
 cd Gabriel
-git submodule update --init --depth 1 Vendor/curl Vendor/openssl
+git submodule update --init --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
 brew install cmake
 scripts/build-deps.sh
 ```
@@ -38,6 +38,22 @@ let api = Gabriel(baseURL: URL(string: "https://api.example.com/v1")!) {
 
 Paths are added to the base URL, including its path: `api.get("users")` asks
 for `https://api.example.com/v1/users`. A full URL is used as is.
+
+## HTTP/2
+
+Over HTTPS, Gabriel asks for HTTP/2 during the TLS handshake and uses it when
+the server agrees; otherwise it uses HTTP/1.1. Plain `http://` URLs always use
+HTTP/1.1. With HTTP/2, parallel requests to one host share one connection.
+`Gabriel.Response.httpVersion` tells which version answered: 20 or 11.
+
+To always use HTTP/1.1, for example to debug, to work around a server or proxy
+with broken HTTP/2, or to compare speed:
+
+```swift
+let api = Gabriel(baseURL: url) {
+    $0.httpVersion = .http1
+}
+```
 
 ## Read JSON
 

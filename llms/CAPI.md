@@ -33,6 +33,8 @@ gab_client_destroy(client);   /* cancels what is still running */
 Request data is copied when a request starts, so it may live on the stack.
 TLS certificates are verified against the system trust store unless
 `gab_config.ca_file` names a PEM bundle; `pinned_public_key` adds pinning.
+HTTPS uses HTTP/2 when the server offers it; set `gab_config.http_version` to
+`GAB_HTTP_1_1` to always use HTTP/1.1.
 
 The C reference is generated from the comments in `gabriel.h`:
 

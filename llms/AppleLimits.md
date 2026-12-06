@@ -19,7 +19,9 @@ the system's networking policy:
   Gabriel itself: the system trust store through SecTrust, a CA file, and
   optional public-key pinning.
 - **HTTP cache.** There is no `URLCache`; responses are not cached.
-- **HTTP/2** is not built in yet: requests use HTTP/1.1.
-- **App size.** curl and OpenSSL are linked statically; check your release build.
+- **HTTP/3** is not built in. HTTPS requests use HTTP/2 when the server
+  offers it, otherwise HTTP/1.1. `URLSession` can use HTTP/3 (QUIC).
+- **App size.** curl, OpenSSL and nghttp2 are linked statically; check your
+  release build.
 - **Export compliance.** The App Store asks about encryption. Standard HTTPS
   usually qualifies for the exemption.
