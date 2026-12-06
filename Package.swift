@@ -8,9 +8,9 @@ import PackageDescription
 // GABRIEL_LOCAL_DEPS=1 or =0 forces one or the other.
 let depsVersion = "0.1.0"
 let depsChecksums = [
-    "CCurl": "567928305d102da08c519229603f424d729529346513f19f3306268de86a3997",
-    "COpenSSL": "f9a90c2fc05c21f346eec63c79af888daed6f80cedc76be09005aeb0c241f494",
-    "CNghttp2": "df52ec2c62b23c0595f6d1edae579b78cc189ec22779f481f5ae038a0ad05022",
+    "CCurl": "635c5c26254c3a856d41076baa4e40f07bd991c4a4eb3da424770db3b49c742d",
+    "COpenSSL": "89f76e3538ab1efd5a61439da61963fc156e5680dff065642ca0c169559dc485",
+    "CNghttp2": "a7f3271a98f121eb0248310772347ee7f99c2dc3250ba42c2992a45e0c99ace9",
 ]
 let localDeps = switch ProcessInfo.processInfo.environment["GABRIEL_LOCAL_DEPS"] {
 case "1": true
