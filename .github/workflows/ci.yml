@@ -43,9 +43,7 @@ jobs:
       # The C suites block their thread while they wait, and the runner has only
       # 3 cores: in one process they starve the async GabrielNet tests of the
       # cooperative pool, so each module runs in its own process.
-      # pingsGoBetweenFragmentsOfALargeMessage fails on this runner ("no PONG
-      # within 1 s" behind a slow reader); the ios job still runs it.
-      - run: GABRIEL_OFFLINE=1 swift test --filter CGabrielTests --skip pingsGoBetweenFragmentsOfALargeMessage
+      - run: GABRIEL_OFFLINE=1 swift test --filter CGabrielTests
       - run: GABRIEL_OFFLINE=1 swift test --filter GabrielNetTests
 
   ios:
