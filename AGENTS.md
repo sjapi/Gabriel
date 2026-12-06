@@ -32,6 +32,8 @@ The Swift module is `GabrielNet` (`import GabrielNet`); its main type is
    A test that fails only with "failed to launch" is a simulator flake: rerun it alone.
 5. `scripts/docs.sh` builds the docs and fails on any warning or undocumented
    public symbol. Run it after changing public API or articles.
+6. CI (`.github/workflows/ci.yml`) runs steps 2 to 5 on every push to `main` and
+   every pull request; `Artifacts/` is cached on `deps.lock` and `build-deps.sh`.
 
 ## Rules
 
