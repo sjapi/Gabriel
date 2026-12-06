@@ -153,7 +153,7 @@ private func json(_ text: String, status: Int = 200) -> Gabriel.Response {
         #expect(socket.closeCode == 1000 && socket.closeReason == "")
 
         let other = try await api.webSocket("ws")
-        await other.close(code: 4000, reason: "logged out")
+        try await other.close(code: 4000, reason: "logged out")
         #expect(other.closeCode == 4000)
     }
 }

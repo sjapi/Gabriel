@@ -12,7 +12,7 @@ extension Gabriel {
     /// An open WebSocket connection. Get one from ``Gabriel/webSocket(_:query:headers:)``.
     ///
     /// Send with ``send(_:)-(String)`` and ``send(_:)-(Data)``, read ``messages`` and
-    /// finish with ``close(code:reason:)``. Cancelling the task that reads
+    /// finish with ``close()``. Cancelling the task that reads
     /// ``messages``, or releasing the socket, drops the connection at once.
     /// The socket never reconnects: open a new one when it fails.
     public final class WebSocket: Sendable {
@@ -59,11 +59,20 @@ extension Gabriel {
             try data.withUnsafeBytes { try connection.send(GAB_WS_BINARY, $0) }
         }
 
-        /// Sends the messages already queued, then closes: sends a CLOSE frame and
-        /// waits up to 2 seconds for the server's. Returns once the socket is closed;
-        /// does nothing more when it already is. `code` must be one a client may
-        /// send: 1000-1003, 1007-1014 or 3000-4999. `reason` is cut to 123 bytes.
-        public func close(code: Int = 1000, reason: String = "") async {
+        /// Closes with code 1000 (normal closure): sends the messages already
+        /// queued, then a CLOSE frame, and waits up to 2 seconds for the server's.
+        /// Returns once the socket is closed; does nothing more when it already is.
+        public func close() async {
+            await connection.close(code: 1000, reason: "")
+        }
+
+        /// Closes with your own code and reason, like ``close()``. `code` must be one
+        /// a client may send: 1000-1003, 1007-1014 or 3000-4999; any other throws
+        /// `Gabriel.Error` of kind `.invalidArgument` and leaves the socket open.
+        /// `reason` is cut to 123 bytes.
+        public func close(code: Int, reason: String = "") async throws {
+            let valid = (1000...1003).contains(code) || (1007...1014).contains(code) || (3000...4999).contains(code)
+            guard valid else { throw Gabriel.Error(.invalidArgument, "WebSocket close code \(code) is not one a client may send") }
             await connection.close(code: code, reason: reason)
         }
 
@@ -216,8 +225,6 @@ final class SocketConnection: @unchecked Sendable {
     }
 
     func close(code: Int, reason: String) async {
-        let valid = (1000...1003).contains(code) || (1007...1014).contains(code) || (3000...4999).contains(code)
-        precondition(valid, "WebSocket close code \(code) is not one a client may send")
         let id = lock.withLock { task }
         _ = reason.withCString { gab_ws_close(client, id, Int32(code), $0) }
         await withTaskCancellationHandler {

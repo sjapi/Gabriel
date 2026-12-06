@@ -53,11 +53,21 @@ private func eventually(_ seconds: Double = 5, _ condition: () -> Bool) async ->
             return count
         }
         try await socket.send("one")
-        await socket.close(code: 4001, reason: "done")
+        try await socket.close(code: 4001, reason: "done")
         #expect(try await reader.value == 1)
         #expect(socket.closeCode == 4001)
         #expect(server.lastCloseCode == 4001)
         await #expect(throws: Gabriel.Error.self) { try await socket.send("late") }
+    }
+
+    @Test func invalidCloseCodeThrowsAndKeepsTheSocketOpen() async throws {
+        let socket = try await Gabriel(baseURL: server.url("/")).webSocket("ws")
+        for code in [999, 1005, 1006, 2000, 5000] {
+            await #expect { try await socket.close(code: code) } throws: { ($0 as? Gabriel.Error)?.kind == .invalidArgument }
+        }
+        #expect(socket.closeCode == nil)
+        try await socket.close(code: 4002, reason: "fine")
+        #expect(socket.closeCode == 4002)
     }
 
     @Test func serverCloseEndsTheStreamNormally() async throws {

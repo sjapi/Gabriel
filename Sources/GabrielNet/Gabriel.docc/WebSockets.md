@@ -37,7 +37,7 @@ ends normally:
 
 ```swift
 await socket.close()                                  // code 1000
-await socket.close(code: 4000, reason: "logged out")
+try await socket.close(code: 4000, reason: "logged out")
 ```
 
 When the server closes, the loop also ends normally and
