@@ -46,15 +46,17 @@ extension Gabriel {
             AsyncThrowingStream { try await self.connection.receive() }
         }
 
-        /// Queues a text message. Messages go out in the order queued.
-        /// Throws when the socket is closing or closed.
+        /// Queues a text message and returns at once; there is no backpressure and
+        /// no limit on the queue. Messages go out in the order queued. Throws when
+        /// the socket is closing or closed.
         public func send(_ text: String) async throws {
             var text = text
             try text.withUTF8 { try connection.send(GAB_WS_TEXT, UnsafeRawBufferPointer($0)) }
         }
 
-        /// Queues a binary message. Messages go out in the order queued.
-        /// Throws when the socket is closing or closed.
+        /// Queues a binary message and returns at once; there is no backpressure and
+        /// no limit on the queue. Messages go out in the order queued. Throws when
+        /// the socket is closing or closed.
         public func send(_ data: Data) async throws {
             try data.withUnsafeBytes { try connection.send(GAB_WS_BINARY, $0) }
         }
@@ -62,6 +64,7 @@ extension Gabriel {
         /// Closes with code 1000 (normal closure): sends the messages already
         /// queued, then a CLOSE frame, and waits up to 2 seconds for the server's.
         /// Returns once the socket is closed; does nothing more when it already is.
+        /// From a cancelled task it drops the connection without a close handshake.
         public func close() async {
             await connection.close(code: 1000, reason: "")
         }
@@ -77,8 +80,11 @@ extension Gabriel {
         }
 
         /// The close code once the socket has closed, nil while it is open. After a
-        /// close handshake it is the server's code (1005 if it sent none); 1006 when
-        /// the connection failed or was cancelled.
+        /// close handshake it is the server's code (1005 if it sent none). After your
+        /// own close it is your code when the server closed the connection without
+        /// answering. 1002, 1007 or 1009 when the server broke the protocol (bad close
+        /// frame, text that is not UTF-8, message over 16 MiB); 1006 when the
+        /// connection failed or was cancelled.
         public var closeCode: Int? { connection.closed?.code }
 
         /// The server's close reason, or the error detail when the connection failed;
@@ -90,8 +96,8 @@ extension Gabriel {
     /// `http` and `https` URLs are sent as `ws` and `wss`. The handshake carries
     /// the client's default headers and auth, goes through `onRequest`, and a 401
     /// refreshes a bearer token once. ``Configuration/timeout`` limits only the
-    /// handshake; see ``Configuration/webSocketPingInterval`` to notice a dead
-    /// connection. Throws `Gabriel.Error` (kind `.http`) when the server answers
+    /// handshake; only ``Configuration/webSocketPingInterval`` notices a dead
+    /// connection. Sockets do not count toward ``Configuration/maxConnectionsPerHost``. Throws `Gabriel.Error` (kind `.http`) when the server answers
     /// without switching protocols. Goes over the network even when a stub
     /// transport is set.
     public func webSocket(_ path: String, query: Query = [:], headers: [String: String] = [:]) async throws -> WebSocket {

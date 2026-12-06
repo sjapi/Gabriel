@@ -50,7 +50,7 @@ typedef enum gab_error {
     GAB_ERR_RECEIVE = 9,            /**< receiving the response failed */
     GAB_ERR_PROTOCOL = 10,          /**< malformed or unsupported response */
     GAB_ERR_INTERNAL = 11,          /**< anything else */
-    GAB_ERR_HANDSHAKE = 12,         /**< WebSocket handshake answered without 101; on_close's code is the HTTP status */
+    GAB_ERR_HANDSHAKE = 12,         /**< WebSocket handshake refused or invalid; on_close's code is the HTTP status */
 } gab_error;
 
 /** One HTTP header line. */
@@ -157,8 +157,11 @@ bool gab_client_cancel(gab_client *client, gab_task task);
  *
  *     on_open (once, at most)  ->  on_message (zero or more)  ->  on_close (exactly once)
  *
- * PINGs from the server are answered automatically. A message larger than
- * 16 MiB closes the socket with code 1009 and GAB_ERR_PROTOCOL. WebSockets
+ * PINGs from the server are answered automatically. Messages are sent in
+ * frames of 64 KiB, so control frames are not held up by large messages. A
+ * message larger than 16 MiB closes the socket with code 1009 and
+ * GAB_ERR_PROTOCOL; text that is not UTF-8 with 1007. A dead connection is
+ * noticed only through ws_ping_interval. Sending has no backpressure. WebSockets
  * always use HTTP/1.1, also over TLS, and each has a connection of its own for
  * its whole life; sockets do not count toward max_connections_per_host. There is no compression
  * (permessage-deflate) and no reconnect: open a new socket instead.
@@ -178,9 +181,11 @@ typedef struct gab_ws_callbacks {
     /** One whole message, its fragments joined; data is valid only during the call. */
     void (*on_message)(void *context, gab_ws_type type, const void *data, size_t length);
     /** Always called exactly once, last. GAB_OK after a close handshake: code and reason
-     *  are the server's (1005 when it sent no code). Otherwise the socket failed: code is
-     *  1006 (1009 for a message too big, the HTTP status for GAB_ERR_HANDSHAKE) and
-     *  reason is a readable detail. */
+     *  are the server's (1005 when it sent no code), or ours when the server closed the
+     *  connection without answering our CLOSE. Otherwise the socket failed and reason is
+     *  a readable detail; code is 1006, or with GAB_ERR_PROTOCOL the code we closed with
+     *  (1002 bad close frame, 1007 text not UTF-8, 1009 message too big), or with
+     *  GAB_ERR_HANDSHAKE the HTTP status (101 when the 101 answer was invalid). */
     void (*on_close)(void *context, gab_error error, int code, const char *reason);
 } gab_ws_callbacks;
 
