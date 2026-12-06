@@ -5,13 +5,14 @@
 **Networking for iOS and macOS.** Named after the archangel who carried messages.
 
 A small, fully open-source HTTP client: a C API on top of
-libcurl and OpenSSL built from source, plus a thin Swift async/await layer.
+libcurl, OpenSSL and nghttp2 built from source, plus a thin Swift async/await layer.
+HTTPS uses HTTP/2 when the server offers it.
 
 | Layer | What |
 |---|---|
 | `GabrielNet` (Swift) | `import GabrielNet`, then `Gabriel(baseURL:)` with `get`, `post`, `download`, … |
 | `CGabriel` (C) | `gabriel.h`, `gab_*`: one network thread driving the libcurl multi interface |
-| `CCurl`, `COpenSSL` | xcframeworks built from `Vendor/curl` and `Vendor/openssl` |
+| `CCurl`, `COpenSSL`, `CNghttp2` | xcframeworks built from `Vendor/curl`, `Vendor/openssl` and `Vendor/nghttp2` |
 
 TLS certificates are verified with the system trust store (Apple SecTrust)
 unless a CA file is configured. Certificate pinning is supported.
@@ -56,24 +57,25 @@ networking stack, so it gets none of the system's networking policy:
   account (URLSession's `allowsConstrainedNetworkAccess` has no counterpart).
 - **App Transport Security** does not apply. TLS is checked by Gabriel itself:
   the system trust store through SecTrust, or a CA file, plus optional pinning.
-- **HTTP/2** is not built in yet (`USE_NGHTTP2=OFF`): requests use HTTP/1.1.
-- **App size.** curl and OpenSSL are linked statically. The static archives are
-  about 11 MB before linking; check the size of your release build.
+- **HTTP/3** is not built in. HTTPS uses HTTP/2 when the server offers it,
+  otherwise HTTP/1.1; URLSession can use HTTP/3 (QUIC).
+- **App size.** curl, OpenSSL and nghttp2 are linked statically. The static
+  archives are about 12.5 MB before linking; check the size of your release build.
 - **Export compliance.** The App Store asks about encryption. Standard HTTPS
   usually qualifies for the exemption.
 
 ## Setup
 
 ```sh
-git submodule update --init --depth 1 Vendor/curl Vendor/openssl
+git submodule update --init --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
 brew install cmake
 scripts/build-deps.sh      # writes Artifacts/*.xcframework
 ```
 
-## Updating curl and OpenSSL
+## Updating curl, OpenSSL and nghttp2
 
 ```sh
-scripts/update-deps.sh     # pins both submodules to the latest GitHub release tags, writes deps.lock
+scripts/update-deps.sh     # pins the three submodules to the latest GitHub release tags, writes deps.lock
 scripts/build-deps.sh      # rebuilds the xcframeworks
 swift test                 # host tests (set GABRIEL_OFFLINE=1 to skip the live TLS test)
 xcodebuild test -scheme Gabriel-Package -destination 'platform=iOS Simulator,name=iPhone 17'
@@ -117,6 +119,9 @@ What happens on every call:
   for gzip, `Accept: application/json` for typed calls, then
   `$0.headers`, then per-call `headers:`.
 - **JSON.** ISO 8601 dates, with or without fractional seconds.
+- **HTTP/2.** HTTPS asks for HTTP/2 in the TLS handshake (ALPN) and falls back
+  to HTTP/1.1. `$0.httpVersion = .http1` always uses HTTP/1.1. Plain `http://`
+  uses HTTP/1.1.
 
 Hooks and tests:
 
@@ -149,7 +154,9 @@ gab_task task = gab_client_start(client, &request, &callbacks);
   across requests (tested: a new connection resumes the TLS session).
 - Responses are decompressed by libcurl; the body buffer is allocated once
   from `Content-Length`.
-- Up to 6 connections per host in parallel (`maxConnectionsPerHost`).
+- HTTP/2 when the server offers it: parallel requests to one host share one
+  connection (up to 100 streams), so there are fewer TCP and TLS handshakes.
+- Over HTTP/1.1, up to 6 connections per host in parallel (`maxConnectionsPerHost`).
 
 Measured against URLSession on a phone and in the simulator: [Benchmarks](Benchmarks/README.md).
 
@@ -158,11 +165,12 @@ Measured against URLSession on a phone and in the simulator: [Benchmarks](Benchm
 Tests run against an in-process HTTP/HTTPS server (`Tests/GabrielTestSupport`)
 with a test CA in `Tests/CGabrielTests/Fixtures`, grouped like Alamofire's and
 AsyncHTTPClient's suites: requests, responses, redirects, streaming, errors and
-timeouts, cancellation and lifetimes, concurrency and connection reuse, TLS.
+timeouts, cancellation and lifetimes, concurrency and connection reuse, TLS,
+HTTP/2. Over TLS the server can also speak HTTP/2 (nghttp2, ALPN "h2").
 
 ## License
 
-MIT, see [LICENSE](LICENSE). curl and OpenSSL keep their own licenses (Vendor/curl/COPYING, Vendor/openssl/LICENSE.txt).
+MIT, see [LICENSE](LICENSE). curl, OpenSSL and nghttp2 keep their own licenses (Vendor/curl/COPYING, Vendor/openssl/LICENSE.txt, Vendor/nghttp2/COPYING).
 
 Banner: mosaic ceiling of the Mausoleum of Galla Placidia, Ravenna, 5th century;
 photo by Petar Milošević, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/),

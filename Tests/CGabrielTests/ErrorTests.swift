@@ -27,6 +27,33 @@ import Testing
         #expect(r.error == GAB_ERR_RESOLVE)
     }
 
+    @Test func truncatedBodyIsAReceiveError() {
+        let r = client.fetch(server.url("/truncate"))
+        #expect(r.error == GAB_ERR_RECEIVE, "\(r.message)")
+        #expect(r.status == 200)
+        #expect(r.text == "0123456789")
+    }
+
+    @Test func closeWithoutAReplyIsAReceiveError() {
+        let r = client.fetch(server.url("/empty"))
+        #expect(r.error == GAB_ERR_RECEIVE, "\(r.message)")
+        #expect(r.events == ["complete"])
+    }
+
+    @Test func replyThatIsNotHTTPIsAProtocolError() {
+        let r = client.fetch(server.url("/garbage"))
+        #expect(r.error == GAB_ERR_PROTOCOL, "\(r.message)")
+    }
+
+    @Test func connectionClosedWhileIdleIsReplacedTransparently() {
+        #expect(client.fetch(server.url("/drop")).error == GAB_OK)
+        usleep(50_000)   // the server has closed the pooled connection
+        let r = client.fetch(server.url("/get"))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.text == "GET /get")
+        #expect(server.connections == 2)
+    }
+
     @Test func errorNamesAreReadable() {
         #expect(String(cString: gab_error_name(GAB_OK)) == "ok")
         #expect(String(cString: gab_error_name(GAB_ERR_TIMEOUT)) == "timeout")

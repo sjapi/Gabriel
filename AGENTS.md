@@ -5,17 +5,17 @@ app instead? Read https://sjapi.github.io/Gabriel/llms-full.txt.
 
 ## What this is
 
-An HTTP client for iOS and macOS: a C core on libcurl + OpenSSL (built from
-source) and a thin Swift async/await layer on top.
+An HTTP client for iOS and macOS: a C core on libcurl + OpenSSL + nghttp2
+(built from source) and a thin Swift async/await layer on top.
 
 | Path | What |
 |---|---|
 | `Sources/CGabriel/` | C99 core. Public header `include/gabriel.h`, prefix `gab_` / `GAB_` |
 | `Sources/GabrielNet/` | Swift API. `Gabriel.swift`: client, Request, Response, Error, C bridge. `API.swift`: verbs, auth, retry, bodies |
 | `Sources/GabrielNet/Gabriel.docc/` | DocC articles |
-| `Tests/GabrielTestSupport/test_server.c` | in-process HTTP/HTTPS server every test talks to |
+| `Tests/GabrielTestSupport/test_server.c` | in-process HTTP/HTTPS server every test talks to; HTTP/2 over TLS with `ts_server_start_http2` |
 | `Tests/CGabrielTests/`, `Tests/GabrielNetTests/` | Swift Testing suites |
-| `Vendor/curl`, `Vendor/openssl` | pinned submodules (`deps.lock`); never edit |
+| `Vendor/curl`, `Vendor/openssl`, `Vendor/nghttp2` | pinned submodules (`deps.lock`); never edit |
 | `Artifacts/` | built xcframeworks, gitignored |
 
 The Swift module is `GabrielNet` (`import GabrielNet`); its main type is
@@ -23,7 +23,7 @@ The Swift module is `GabrielNet` (`import GabrielNet`); its main type is
 
 ## Setup, build, test
 
-1. `git submodule update --init --depth 1 Vendor/curl Vendor/openssl`
+1. `git submodule update --init --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2`
 2. `brew install cmake` then `scripts/build-deps.sh` (about 5 minutes; needed
    once, and after `deps.lock` changes). Without `Artifacts/` nothing builds.
 3. `swift test` runs every test on macOS. `GABRIEL_OFFLINE=1 swift test` skips

@@ -1,6 +1,6 @@
 /*
- * In-process HTTP/1.1 test server (HTTP or HTTPS) for Gabriel tests.
- * Listens on 127.0.0.1 on a random port. Routes:
+ * In-process HTTP/1.1 test server (HTTP or HTTPS) for Gabriel tests, with an
+ * optional HTTP/2 mode over TLS. Listens on 127.0.0.1 on a random port. Routes:
  *
  *   /get               200, body "GET /get"
  *   /method            body is the request method
@@ -14,26 +14,38 @@
  *   /stream/<n>        chunked: n chunks "chunk-<i>\n", 30 ms apart
  *   /gzip              gzip-encoded "hello gzip " x 100
  *   /close             "ok" with Connection: close
+ *   /drop              "ok" with keep-alive, then the server closes the connection
+ *   /truncate          Content-Length: 100 but only 10 bytes, then close
+ *   /garbage           a reply that is not HTTP, then close
+ *   /empty             close without any reply
  *   /target?...        body is the request target (path and query)
  *   /auth/<token>      200 with "Authorization: Bearer <token>", otherwise 401
  *   /flaky/<key>/<n>   503 for the first n requests with that key (0-63), then 200 "attempt <i>"
  *   /retry-after/<key>/<s>  first request 429 with Retry-After: <s>, then 200
  *   /json              {"id":42,"full_name":"Anna","created_at":"2026-12-05T10:00:00Z"}
+ *
+ * HTTP/2-only routes (/h2/rst, /h2/refuse, /h2/goaway, ...) are listed in test_server.c.
  */
 #ifndef GABRIEL_TEST_SERVER_H
 #define GABRIEL_TEST_SERVER_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct ts_server ts_server;
 
 /* Both NULL: plain HTTP. Otherwise PEM certificate chain and private key. */
 ts_server *ts_server_start(const char *cert_file, const char *key_file);
+/* Like ts_server_start; with http2 and TLS it also offers "h2" through ALPN and
+ * serves the same routes over HTTP/2, the streams of a connection concurrently. */
+ts_server *ts_server_start_http2(const char *cert_file, const char *key_file, bool http2);
 uint16_t ts_server_port(const ts_server *server);
 /* TCP connections accepted so far. */
 uint32_t ts_server_connections(const ts_server *server);
 /* TLS connections that resumed an earlier session. */
 uint32_t ts_server_resumed_sessions(const ts_server *server);
+/* Requests seen so far with this key (0-63) by /flaky, /retry-after and the /h2 routes. */
+uint32_t ts_server_hits(const ts_server *server, int key);
 void ts_server_stop(ts_server *server);
 
 #endif

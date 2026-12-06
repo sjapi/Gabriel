@@ -42,6 +42,13 @@ let api = Gabriel(baseURL: url) {
 let once = Gabriel(baseURL: url) { $0.retry = .none }
 ```
 
+Over HTTP/2, a request the server did not process is sent again on a new
+connection, whatever its method, up to 5 times and apart from the limit above:
+when the server refuses the stream (`REFUSED_STREAM`), or closes the connection
+with a graceful `GOAWAY` that names an earlier stream as its last. A stream
+reset for any other reason, or a `GOAWAY` with an error code, throws
+`.protocolError` and is not repeated: the server may have acted on the request.
+
 A POST is never repeated on its own: the server may have created the order
 already. Send an idempotency key if your API supports one:
 

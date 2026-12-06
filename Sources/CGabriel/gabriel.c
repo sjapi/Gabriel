@@ -57,6 +57,7 @@ struct gab_client {
     /* immutable after create */
     char *user_agent, *ca_file, *pin;
     double connect_timeout;
+    gab_http_version http_version;
 };
 
 /* ---- small helpers -------------------------------------------------------- */
@@ -271,6 +272,14 @@ static void configure(gab_client *c, transfer *t) {
     curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, ""); /* every decoder built in */
     curl_easy_setopt(e, CURLOPT_USERAGENT, c->user_agent);
     curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, (long)(c->connect_timeout * 1000));
+    if (c->http_version == GAB_HTTP_1_1) {
+        curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
+    } else {
+        curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
+        /* wait for a connection still in its handshake: if it turns out to be
+           HTTP/2, parallel requests share it instead of opening more */
+        curl_easy_setopt(e, CURLOPT_PIPEWAIT, 1L);
+    }
     if (t->timeout > 0) curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, (long)(t->timeout * 1000));
     if (t->max_redirects > 0) {
         curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 1L);
@@ -431,6 +440,7 @@ gab_client *gab_client_create(const gab_config *config) {
     c->ca_file = dup_or_null(cfg.ca_file);
     c->pin = dup_or_null(cfg.pinned_public_key);
     c->connect_timeout = cfg.connect_timeout > 0 ? cfg.connect_timeout : 15;
+    c->http_version = cfg.http_version == GAB_HTTP_1_1 ? GAB_HTTP_1_1 : GAB_HTTP_AUTOMATIC;
     curl_multi_setopt(c->multi, CURLMOPT_MAX_HOST_CONNECTIONS,
                       (long)(cfg.max_connections_per_host ? cfg.max_connections_per_host : 6));
     pthread_mutex_init(&c->lock, NULL);

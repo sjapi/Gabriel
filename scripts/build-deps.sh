@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds static OpenSSL and libcurl from the pinned sources in Vendor/ and
-# packages them as Artifacts/COpenSSL.xcframework and Artifacts/CCurl.xcframework.
+# Builds static OpenSSL, nghttp2 (HTTP/2) and libcurl from the pinned sources in
+# Vendor/ and packages them as Artifacts/COpenSSL.xcframework,
+# Artifacts/CNghttp2.xcframework and Artifacts/CCurl.xcframework.
 #
 # Slices: iOS device (arm64), iOS simulator (arm64), macOS (arm64, host tests).
 # Requires: Xcode command line tools, perl, cmake (brew install cmake).
@@ -14,7 +15,8 @@ MACOS_MIN=14.0
 JOBS=$(sysctl -n hw.ncpu)
 
 command -v cmake >/dev/null || { echo "cmake is required: brew install cmake" >&2; exit 1; }
-[ -f "$ROOT/Vendor/curl/CMakeLists.txt" ] || git -C "$ROOT" submodule update --init --depth 1 Vendor/curl Vendor/openssl
+[ -f "$ROOT/Vendor/curl/CMakeLists.txt" ] && [ -f "$ROOT/Vendor/nghttp2/CMakeLists.txt" ] ||
+    git -C "$ROOT" submodule update --init --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
 
 # slice   openssl-target            sdk              min-version flag              cmake system
 SLICES="
@@ -38,6 +40,20 @@ build_openssl() { # slice target sdk minflag (sdk is implied by the xcrun target
     )
 }
 
+build_nghttp2() { # slice sdk minversion system
+    prefix=$WORK/$1/nghttp2
+    [ -f "$prefix/lib/libnghttp2.a" ] && return
+    dir=$WORK/$1/nghttp2-build
+    rm -rf "$dir"
+    cmake -S "$ROOT/Vendor/nghttp2" -B "$dir" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_SYSTEM_NAME="$4" -DCMAKE_OSX_SYSROOT="$2" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$3" -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
+        -DENABLE_LIB_ONLY=ON -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_TESTING=OFF \
+        -DENABLE_DOC=OFF -DENABLE_FAILMALLOC=OFF >/dev/null
+    cmake --build "$dir" -j"$JOBS" >/dev/null
+    cmake --install "$dir" >/dev/null
+}
+
 build_curl() { # slice sdk minversion system
     prefix=$WORK/$1/curl
     [ -f "$prefix/lib/libcurl.a" ] && return
@@ -53,13 +69,18 @@ build_curl() { # slice sdk minversion system
         -DOPENSSL_SSL_LIBRARY="$WORK/$1/openssl/lib/libssl.a" \
         -DOPENSSL_CRYPTO_LIBRARY="$WORK/$1/openssl/lib/libcrypto.a" \
         -DUSE_APPLE_SECTRUST=ON -DCURL_DISABLE_CA_SEARCH=ON -DCURL_DISABLE_OPENSSL_AUTO_LOAD_CONFIG=ON \
-        -DCURL_ZLIB=ON -DCURL_USE_LIBPSL=OFF -DUSE_LIBIDN2=OFF -DUSE_NGHTTP2=OFF \
+        -DUSE_NGHTTP2=ON -DNGHTTP2_USE_STATIC_LIBS=ON \
+        -DNGHTTP2_INCLUDE_DIR="$WORK/$1/nghttp2/include" \
+        -DNGHTTP2_LIBRARY="$WORK/$1/nghttp2/lib/libnghttp2.a" \
+        -DCURL_ZLIB=ON -DCURL_USE_LIBPSL=OFF -DUSE_LIBIDN2=OFF \
         -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_USE_GSSAPI=OFF \
         -DCURL_DISABLE_DICT=ON -DCURL_DISABLE_FILE=ON -DCURL_DISABLE_FTP=ON -DCURL_DISABLE_GOPHER=ON \
         -DCURL_DISABLE_IMAP=ON -DCURL_DISABLE_IPFS=ON -DCURL_DISABLE_LDAP=ON -DCURL_DISABLE_LDAPS=ON \
         -DCURL_DISABLE_MQTT=ON -DCURL_DISABLE_POP3=ON -DCURL_DISABLE_RTSP=ON -DCURL_DISABLE_SMTP=ON \
         -DCURL_DISABLE_TELNET=ON -DCURL_DISABLE_TFTP=ON -DCURL_DISABLE_NETRC=ON \
         -DCURL_DISABLE_KERBEROS_AUTH=ON -DCURL_DISABLE_NEGOTIATE_AUTH=ON >/dev/null
+    # curl quietly turns HTTP/2 off when it cannot find nghttp2
+    grep -q '^#define USE_NGHTTP2 1' "$dir/lib/curl_config.h" || { echo "curl: nghttp2 not found" >&2; exit 1; }
     cmake --build "$dir" -j"$JOBS" >/dev/null
     cmake --install "$dir" >/dev/null
 }
@@ -69,6 +90,8 @@ echo "$SLICES" | while read -r slice target sdk minflag system; do
     minversion=${minflag#*=}
     echo "==> $slice: OpenSSL"
     build_openssl "$slice" "$target" "$sdk" "$minflag"
+    echo "==> $slice: nghttp2"
+    build_nghttp2 "$slice" "$sdk" "$minversion" "$system"
     echo "==> $slice: curl"
     build_curl "$slice" "$sdk" "$minversion" "$system"
     libtool -static -o "$WORK/$slice/libopenssl.a" "$WORK/$slice/openssl/lib/libssl.a" \
@@ -77,13 +100,16 @@ done
 
 echo "==> xcframeworks"
 rm -rf "$OUT" && mkdir -p "$OUT"
-ssl_args="" curl_args=""
+ssl_args="" h2_args="" curl_args=""
 for slice in ios sim macos; do
     ssl_args="$ssl_args -library $WORK/$slice/libopenssl.a -headers $WORK/$slice/openssl/include"
+    h2_args="$h2_args -library $WORK/$slice/nghttp2/lib/libnghttp2.a -headers $WORK/$slice/nghttp2/include"
     curl_args="$curl_args -library $WORK/$slice/curl/lib/libcurl.a -headers $WORK/$slice/curl/include"
 done
 # shellcheck disable=SC2086
 xcodebuild -create-xcframework $ssl_args -output "$OUT/COpenSSL.xcframework" >/dev/null
+# shellcheck disable=SC2086
+xcodebuild -create-xcframework $h2_args -output "$OUT/CNghttp2.xcframework" >/dev/null
 # shellcheck disable=SC2086
 xcodebuild -create-xcframework $curl_args -output "$OUT/CCurl.xcframework" >/dev/null
 cp "$ROOT/deps.lock" "$OUT/deps.lock"

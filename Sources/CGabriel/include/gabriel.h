@@ -58,16 +58,24 @@ typedef struct gab_header {
 
 /* ---- client ------------------------------------------------------------- */
 
+/** Which HTTP version a client asks for. */
+typedef enum gab_http_version {
+    GAB_HTTP_AUTOMATIC = 0,         /**< HTTP/2 over TLS when the server offers it (ALPN), else HTTP/1.1; http:// uses HTTP/1.1 */
+    GAB_HTTP_1_1 = 1,               /**< always HTTP/1.1, also over TLS */
+} gab_http_version;
+
 /** Client settings. Start from gab_config_default(). */
 typedef struct gab_config {
     const char *user_agent;          /**< NULL: "Gabriel/<version>" */
     const char *ca_file;             /**< PEM bundle replacing the system trust store, or NULL */
     const char *pinned_public_key;   /**< "sha256//<base64>[;sha256//...]" or NULL */
     double connect_timeout;          /**< seconds; 0: 15 */
-    uint32_t max_connections_per_host; /**< 0: 6 */
+    uint32_t max_connections_per_host; /**< 0: 6; HTTP/2 sends parallel requests over one connection */
+    gab_http_version http_version;   /**< 0: GAB_HTTP_AUTOMATIC */
 } gab_config;
 
-/** Default settings: system trust store, 15 s connect timeout, 6 connections per host. */
+/** Default settings: system trust store, 15 s connect timeout, 6 connections per host,
+ *  HTTP/2 when the server offers it. */
 gab_config gab_config_default(void);
 
 /** Creates a client and starts its network thread. NULL config uses the
