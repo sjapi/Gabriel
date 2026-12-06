@@ -119,8 +119,9 @@ extension TestServer {
     var pings: UInt32 { ts_server_ws_pings(raw) }
 }
 
-/// Polls until the condition holds or the time is up.
-func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
+/// Polls until the condition holds or the time is up. The limit is generous: it only
+/// matters when the test fails, and a busy CI machine can stall for several seconds.
+func eventually(_ seconds: Double = 20, _ condition: () -> Bool) -> Bool {
     let deadline = Date().addingTimeInterval(seconds)
     while !condition() {
         if Date() > deadline { return false }
@@ -208,9 +209,9 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
         #expect(socket.waitOpen())
         let started = Date()
         #expect(client.close(socket, code: 1001, reason: "going away"))
-        #expect(socket.waitClose(5))
+        #expect(socket.waitClose())
         let waited = Date().timeIntervalSince(started)
-        #expect(waited >= 1.9 && waited < 3, "\(waited)")
+        #expect(waited >= 1.9 && waited < 10, "\(waited)")   // the deaf server never answers
         #expect(socket.error == GAB_OK)
         #expect(socket.code == 1001)
         #expect(server.lastCloseCode == 1001)
@@ -224,9 +225,9 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
         usleep(200_000)
         let started = Date()
         #expect(client.close(socket))
-        #expect(socket.waitClose(5))
+        #expect(socket.waitClose())
         let waited = Date().timeIntervalSince(started)
-        #expect(waited < 3, "\(waited)")
+        #expect(waited < 10, "\(waited)")   // the server would hold the connection for 30 s
         #expect(socket.error == GAB_OK)
         #expect(socket.code == 1000)
     }
@@ -296,12 +297,10 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
         let client = Client()
         let socket = client.openSocket(server.wsURL("/ws"))
         #expect(socket.waitOpen())
-        let started = Date()
         #expect(gab_client_cancel(client.raw, socket.task))
-        #expect(socket.waitClose(2))
+        #expect(socket.waitClose())   // the echo server would keep the socket open
         #expect(socket.error == GAB_ERR_CANCELLED)
         #expect(socket.code == 1006)
-        #expect(Date().timeIntervalSince(started) < 1)
         #expect(!client.send(socket, "x"))
         #expect(eventually { server.webSocketsOpen == 0 })
         #expect(server.lastCloseCode == 0, "no close handshake")
@@ -428,7 +427,7 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
         let socket = client.openSocket(server.wsURL("/ws?silent"))
         #expect(socket.waitOpen())
         let opened = Date()
-        #expect(socket.waitClose(3))
+        #expect(socket.waitClose())
         #expect(socket.error == GAB_ERR_TIMEOUT)
         #expect(socket.code == 1006)
         #expect(Date().timeIntervalSince(opened) >= 0.3)
@@ -436,8 +435,8 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
 
     @Test func requestTimeoutCoversOnlyTheHandshake() {
         let client = Client()
-        let slow = client.openSocket(server.wsURL("/delay/3000"), timeout: 0.3)
-        #expect(slow.waitClose(2))
+        let slow = client.openSocket(server.wsURL("/hang"), timeout: 0.3)
+        #expect(slow.waitClose())
         #expect(slow.error == GAB_ERR_TIMEOUT)
 
         let socket = client.openSocket(server.wsURL("/ws"), timeout: 0.3)

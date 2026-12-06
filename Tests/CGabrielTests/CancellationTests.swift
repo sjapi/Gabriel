@@ -7,21 +7,22 @@ import Testing
 
     @Test func cancelStopsARunningRequest() {
         let client = Client()
-        let r = client.start(server.url("/delay/5000"))
-        usleep(100_000)
+        // /hang never answers, so only the cancel can end the request before its 60 s timeout
+        let r = client.start(server.url("/hang"), timeout: 60)
+        #expect(eventually { server.connections == 1 })   // the request is under way
         let started = Date()
         #expect(gab_client_cancel(client.raw, r.task))
-        #expect(r.wait(2))
+        #expect(r.wait(20))
         #expect(r.error == GAB_ERR_CANCELLED)
         #expect(r.completions == 1)
-        #expect(Date().timeIntervalSince(started) < 1)
+        #expect(Date().timeIntervalSince(started) < 20)
     }
 
     @Test func cancelImmediatelyAfterStart() {
         let client = Client()
-        let r = client.start(server.url("/delay/1000"))
+        let r = client.start(server.url("/hang"))
         #expect(gab_client_cancel(client.raw, r.task))
-        #expect(r.wait(2))
+        #expect(r.wait())
         #expect(r.error == GAB_ERR_CANCELLED)
     }
 
@@ -39,7 +40,7 @@ import Testing
         var recorders: [Recorder] = []
         do {
             let client = Client()
-            for _ in 0..<5 { recorders.append(client.start(server.url("/delay/5000"))) }
+            for _ in 0..<5 { recorders.append(client.start(server.url("/hang"))) }
             usleep(100_000)
         } // client destroyed here
         for r in recorders {
@@ -50,7 +51,7 @@ import Testing
 
     @Test func otherRequestsContinueAfterACancel() {
         let client = Client()
-        let slow = client.start(server.url("/delay/3000"))
+        let slow = client.start(server.url("/hang"))
         let fast = client.start(server.url("/delay/100"))
         gab_client_cancel(client.raw, slow.task)
         #expect(fast.wait())

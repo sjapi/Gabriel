@@ -9,6 +9,19 @@ final class Server: Sendable {
     init() { raw = ts_server_start(nil, nil) }
     deinit { ts_server_stop(raw) }
     func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(ts_server_port(raw))\(path)")! }
+    /// Connections the server has accepted.
+    var connections: UInt32 { ts_server_connections(raw) }
+}
+
+/// Polls until the condition holds or the time is up. The limit is generous: it only
+/// matters when the test fails, and a busy CI machine can stall for several seconds.
+func eventually(_ seconds: Double = 20, _ condition: () -> Bool) async -> Bool {
+    let deadline = Date().addingTimeInterval(seconds)
+    while !condition() {
+        if Date() > deadline { return false }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return true
 }
 
 @Suite struct HTTPClientTests {
@@ -44,7 +57,7 @@ final class Server: Sendable {
     }
 
     @Test func timeoutThrowsNetworkError() async {
-        var request = Gabriel.Request(url: server.url("/delay/3000"))
+        var request = Gabriel.Request(url: server.url("/hang"))
         request.timeout = 0.2
         await #expect(throws: Gabriel.Error.self) { try await client.data(for: request) }
         do {
@@ -71,14 +84,15 @@ final class Server: Sendable {
     }
 
     @Test func taskCancellationCancelsTheRequest() async {
-        let request = Gabriel.Request(url: server.url("/delay/5000"))
-        let started = Date()
+        // /hang never answers, so only the cancel can end the request before its 60 s timeout
+        let request = Gabriel.Request(url: server.url("/hang"))
         let task = Task { try await client.data(for: request) }
-        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await eventually { server.connections == 1 })   // the request is under way
+        let started = Date()
         task.cancel()
         let result = await task.result
         #expect(throws: CancellationError.self) { try result.get() }
-        #expect(Date().timeIntervalSince(started) < 2)
+        #expect(Date().timeIntervalSince(started) < 20)
     }
 
     @Test func alreadyCancelledTaskThrowsImmediately() async {
@@ -99,11 +113,11 @@ final class Server: Sendable {
     }
 
     @Test func stoppingStreamIterationCancelsTheTransfer() async throws {
-        let (_, body) = try await client.stream(for: Gabriel.Request(url: server.url("/stream/200")))
+        let (_, body) = try await client.stream(for: Gabriel.Request(url: server.url("/stream/2000")))
         let started = Date()
         for try await _ in body { break }
-        // 200 chunks would take 6 s; leaving the loop must not wait for them
-        #expect(Date().timeIntervalSince(started) < 1)
+        // 2000 chunks would take 60 s; leaving the loop must not wait for them
+        #expect(Date().timeIntervalSince(started) < 20)
     }
 
     @Test func concurrentRequestsWithTaskGroup() async throws {

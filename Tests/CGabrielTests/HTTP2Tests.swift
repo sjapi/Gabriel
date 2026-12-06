@@ -88,7 +88,7 @@ import Testing
         #expect(missing.error == GAB_OK && missing.status == 404)
         #expect(client.fetch(server.url("/status/204")).status == 204)
 
-        let slow = client.fetch(server.url("/delay/2000"), timeout: 0.2)
+        let slow = client.fetch(server.url("/hang"), timeout: 0.2)
         #expect(slow.error == GAB_ERR_TIMEOUT)
     }
 

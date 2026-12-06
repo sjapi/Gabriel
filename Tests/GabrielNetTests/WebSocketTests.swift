@@ -12,16 +12,6 @@ extension Server {
     var pings: UInt32 { ts_server_ws_pings(raw) }
 }
 
-/// Polls until the condition holds or the time is up.
-private func eventually(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
-    let deadline = Date().addingTimeInterval(seconds)
-    while !condition() {
-        if Date() > deadline { return false }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-    return true
-}
-
 @Suite struct WebSocketAPITests {
     let server = Server()
 
@@ -157,18 +147,20 @@ private func eventually(_ seconds: Double = 5, _ condition: () -> Bool) async ->
     }
 
     @Test func cancellingTheHandshakeThrowsCancellation() async throws {
+        // /hang never answers, so the cancel comes first however slow the machine is
         let api = Gabriel(baseURL: server.url("/"))
-        let opening = Task { try await api.webSocket("delay/3000") }
-        try await Task.sleep(for: .milliseconds(100))
+        let opening = Task { try await api.webSocket("hang") }
+        #expect(await eventually { server.connections == 1 })   // the handshake is under way
         let started = Date()
         opening.cancel()
         await #expect(throws: CancellationError.self) { try await opening.value }
-        #expect(Date().timeIntervalSince(started) < 1)
+        // well under the 60 s timeout that would otherwise end the handshake
+        #expect(Date().timeIntervalSince(started) < 20)
     }
 
     @Test func timeoutCoversTheHandshake() async throws {
         let api = Gabriel(baseURL: server.url("/")) { $0.timeout = 0.3 }
-        await #expect { try await api.webSocket("delay/3000") } throws: { ($0 as? Gabriel.Error)?.kind == .timeout }
+        await #expect { try await api.webSocket("hang") } throws: { ($0 as? Gabriel.Error)?.kind == .timeout }
         let socket = try await api.webSocket("ws")
         try await Task.sleep(for: .milliseconds(500))
         try await socket.send("still open")
