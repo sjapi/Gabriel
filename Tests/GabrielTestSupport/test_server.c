@@ -359,6 +359,7 @@ static void ws_loop(conn *c, const char *path, const char *headers);
  *   silent     never answer PINGs
  *   drop       close the connection right after the handshake, without a CLOSE frame
  *   deaf       record a CLOSE frame but neither answer it nor close the connection
+ *   auth=<t>   answer 401 unless the handshake has "Authorization: Bearer <t>" (t ends at '&')
  * The status code of the client's CLOSE frame is recorded (ts_server_ws_close_code). */
 static void ws_serve(conn *c, const char *path, const char *headers) {
     size_t kl = 0;
@@ -366,6 +367,15 @@ static void ws_serve(conn *c, const char *path, const char *headers) {
     if (!key || kl > 64) {
         respond_text(c, 400, "not a websocket handshake", false);
         return;
+    }
+    const char *auth = strstr(path, "auth=");
+    if (auth) {
+        size_t tl = strcspn(auth + 5, "&"), al = 0;
+        const char *sent = header_value(headers, "Authorization", &al);
+        if (!sent || al != tl + 7 || strncmp(sent, "Bearer ", 7) || strncmp(sent + 7, auth + 5, tl)) {
+            respond(c, 401, "WWW-Authenticate: Bearer\r\n", "unauthorized", 12, false, false);
+            return;
+        }
     }
     char text[128];
     snprintf(text, sizeof text, "%.*s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", (int)kl, key);
