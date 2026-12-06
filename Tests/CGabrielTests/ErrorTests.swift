@@ -23,8 +23,10 @@ import Testing
     }
 
     @Test func unresolvableHost() {
-        let r = client.fetch("http://does-not-exist.invalid/")
-        #expect(r.error == GAB_ERR_RESOLVE)
+        // curl refuses to resolve .onion names (RFC 7686) without asking DNS, so this
+        // checks the mapping of a resolve failure without depending on the machine's DNS
+        let r = client.fetch("http://does-not-exist.onion/")
+        #expect(r.error == GAB_ERR_RESOLVE, "\(r.message)")
     }
 
     @Test func truncatedBodyIsAReceiveError() {
