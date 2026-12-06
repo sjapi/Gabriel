@@ -128,4 +128,32 @@ private func json(_ text: String, status: Int = 200) -> Gabriel.Response {
         }
         await #expect { try await offline.get("x") } throws: { "\($0)" == "timeout: offline" }
     }
+
+    @Test func webSockets() async throws {
+        let server = Server()   // the article's server, here the test server's /ws echo
+        let session = Session()
+        let api = Gabriel(baseURL: server.url("/")) {
+            $0.auth = .bearer(token: { await session.accessToken })
+            $0.webSocketPingInterval = 30
+        }
+
+        let socket = try await api.webSocket("ws")
+        try await socket.send("hello")
+        try await socket.send(Data([0x01, 0x02]))
+
+        var printed: [String] = []
+        for try await message in socket.messages {
+            switch message {
+            case .text(let text): printed.append("text: \(text)")
+            case .data(let data): printed.append("\(data.count) bytes")
+            }
+            if printed.count == 2 { await socket.close() }   // the article closes elsewhere
+        }
+        #expect(printed == ["text: hello", "2 bytes"])
+        #expect(socket.closeCode == 1000 && socket.closeReason == "")
+
+        let other = try await api.webSocket("ws")
+        await other.close(code: 4000, reason: "logged out")
+        #expect(other.closeCode == 4000)
+    }
 }
