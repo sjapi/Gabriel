@@ -43,6 +43,9 @@ let package = Package(
         .target(
             name: "CGabriel",
             dependencies: ["CCurl", "COpenSSL", "CNghttp2"],
+            // privacy manifest for the C code and the libraries it links, so it
+            // reaches the app with either product
+            resources: [.copy("PrivacyInfo.xcprivacy")],
             linkerSettings: [
                 .linkedLibrary("z"),
                 .linkedFramework("CoreFoundation"),
