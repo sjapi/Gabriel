@@ -101,7 +101,8 @@ typedef struct transfer {
 } transfer;
 
 struct gab_client {
-    CURLM *multi;
+    CURLM *multi;                  /* HTTP transfers, limited per host */
+    CURLM *ws_multi;               /* WebSockets: each needs its own connection, so no limit */
     pthread_t thread;
     pthread_mutex_t lock;
 
@@ -118,6 +119,8 @@ struct gab_client {
 
     /* network thread only */
     transfer *running;
+    struct curl_waitfd *wait_fds;  /* sockets of ws_multi, for curl_multi_poll */
+    unsigned int wait_cap;
 
     /* immutable after create */
     char *user_agent, *ca_file, *pin;
@@ -766,7 +769,7 @@ static void finish_with_code(gab_client *c, transfer *t, gab_error error, int co
         m.bytes_sent = (uint64_t)sent;
         m.redirects = (uint32_t)redirects;
         m.reused_connection = error == GAB_OK && connects == 0;
-        curl_multi_remove_handle(c->multi, t->easy);
+        curl_multi_remove_handle(t->ws ? c->ws_multi : c->multi, t->easy);
     }
     m.bytes_received = t->bytes_received;
 
@@ -899,9 +902,11 @@ static transfer *find_running(gab_client *c, gab_task id) {
 
 static void client_free(gab_client *c) {
     curl_multi_cleanup(c->multi);
+    curl_multi_cleanup(c->ws_multi);
     pthread_mutex_destroy(&c->lock);
     free(c->live);
     free(c->cancels);
+    free(c->wait_fds);
     free(c->user_agent);
     free(c->ca_file);
     free(c->pin);
@@ -938,7 +943,7 @@ static void *network_main(void *arg) {
             configure(c, t);
             t->next = c->running;
             c->running = t;
-            if (curl_multi_add_handle(c->multi, t->easy) != CURLM_OK)
+            if (curl_multi_add_handle(t->ws ? c->ws_multi : c->multi, t->easy) != CURLM_OK)
                 finish(c, t, GAB_ERR_INTERNAL, "could not add transfer");
         }
         for (size_t i = 0; i < cancel_count; i++) {
@@ -952,19 +957,34 @@ static void *network_main(void *arg) {
             break;
         }
 
-        int still_running = 0;
-        curl_multi_perform(c->multi, &still_running);
-        CURLMsg *msg;
-        int left;
-        while ((msg = curl_multi_info_read(c->multi, &left))) {
-            if (msg->msg != CURLMSG_DONE) continue;
-            transfer *t = NULL;
-            curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&t);
-            CURLcode result = msg->data.result;
-            if (t->ws) ws_complete(c, t, result);
-            else finish(c, t, map_error(result), result == CURLE_OK ? "" : (t->error[0] ? t->error : curl_easy_strerror(result)));
+        CURLM *multis[2] = {c->multi, c->ws_multi};
+        for (int i = 0; i < 2; i++) {
+            int still_running = 0;
+            curl_multi_perform(multis[i], &still_running);
+            CURLMsg *msg;
+            int left;
+            while ((msg = curl_multi_info_read(multis[i], &left))) {
+                if (msg->msg != CURLMSG_DONE) continue;
+                transfer *t = NULL;
+                curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&t);
+                CURLcode result = msg->data.result;
+                if (t->ws) ws_complete(c, t, result);
+                else finish(c, t, map_error(result), result == CURLE_OK ? "" : (t->error[0] ? t->error : curl_easy_strerror(result)));
+            }
         }
-        curl_multi_poll(c->multi, NULL, 0, ws_service(c), NULL);
+        /* wait on the HTTP multi, with the WebSocket multi's sockets and timer added */
+        int timeout = ws_service(c);
+        long ws_timeout = -1;
+        curl_multi_timeout(c->ws_multi, &ws_timeout);
+        if (ws_timeout >= 0 && ws_timeout < timeout) timeout = (int)ws_timeout;
+        unsigned int fd_count = 0;
+        curl_multi_waitfds(c->ws_multi, NULL, 0, &fd_count);
+        if (fd_count > c->wait_cap) {
+            c->wait_cap = fd_count * 2;
+            c->wait_fds = realloc(c->wait_fds, c->wait_cap * sizeof *c->wait_fds);
+        }
+        if (fd_count && curl_multi_waitfds(c->ws_multi, c->wait_fds, c->wait_cap, &fd_count) != CURLM_OK) fd_count = 0;
+        curl_multi_poll(c->multi, c->wait_fds, fd_count, timeout, NULL);
     }
 
     pthread_mutex_lock(&c->lock);
@@ -981,7 +1001,10 @@ gab_client *gab_client_create(const gab_config *config) {
     gab_config cfg = config ? *config : gab_config_default();
     gab_client *c = calloc(1, sizeof *c);
     c->multi = curl_multi_init();
-    if (!c->multi) {
+    c->ws_multi = curl_multi_init();
+    if (!c->multi || !c->ws_multi) {
+        curl_multi_cleanup(c->multi);
+        curl_multi_cleanup(c->ws_multi);
         free(c);
         return NULL;
     }

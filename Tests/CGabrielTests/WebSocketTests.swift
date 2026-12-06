@@ -354,6 +354,19 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
         #expect(socket.texts.count == 400)
     }
 
+    @Test func socketsDoNotUseTheHTTPConnectionLimit() {
+        let client = Client { $0.max_connections_per_host = 2 }
+        let sockets = (0..<6).map { _ in client.openSocket(server.wsURL("/ws")) }
+        for socket in sockets { #expect(socket.waitOpen(3)) }
+        let r = client.start(server.url("/get"), timeout: 3)
+        #expect(r.wait(5))
+        #expect(r.error == GAB_OK && r.text == "GET /get")
+        let seventh = client.openSocket(server.wsURL("/ws"))
+        #expect(seventh.waitOpen(3))
+        client.send(seventh, "7")
+        #expect(seventh.waitMessages(1))
+    }
+
     @Test func destroyingTheClientCancelsOpenSockets() {
         var sockets: [SocketRecorder] = []
         do {

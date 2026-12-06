@@ -73,7 +73,7 @@ typedef struct gab_config {
     const char *ca_file;             /**< PEM bundle replacing the system trust store, or NULL */
     const char *pinned_public_key;   /**< "sha256//<base64>[;sha256//...]" or NULL */
     double connect_timeout;          /**< seconds; 0: 15 */
-    uint32_t max_connections_per_host; /**< 0: 6; HTTP/2 sends parallel requests over one connection */
+    uint32_t max_connections_per_host; /**< 0: 6; HTTP/2 sends parallel requests over one connection; WebSockets do not count */
     gab_http_version http_version;   /**< 0: GAB_HTTP_AUTOMATIC */
     double ws_ping_interval;         /**< seconds between WebSocket PINGs; a socket fails with GAB_ERR_TIMEOUT
                                           when no PONG arrives before the next one is due. 0: no PINGs */
@@ -159,8 +159,8 @@ bool gab_client_cancel(gab_client *client, gab_task task);
  *
  * PINGs from the server are answered automatically. A message larger than
  * 16 MiB closes the socket with code 1009 and GAB_ERR_PROTOCOL. WebSockets
- * always use HTTP/1.1, also over TLS, and each holds one connection (counted
- * in max_connections_per_host) for its whole life. There is no compression
+ * always use HTTP/1.1, also over TLS, and each has a connection of its own for
+ * its whole life; sockets do not count toward max_connections_per_host. There is no compression
  * (permessage-deflate) and no reconnect: open a new socket instead.
  */
 
