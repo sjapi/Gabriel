@@ -163,4 +163,7 @@ xcodebuild -create-xcframework $h2_args -output "$OUT/CNghttp2.xcframework" >/de
 # shellcheck disable=SC2086
 xcodebuild -create-xcframework $curl_args -output "$OUT/CCurl.xcframework" >/dev/null
 cp "$ROOT/deps.lock" "$OUT/deps.lock"
+# Package.swift uses Artifacts/ when it exists, but SwiftPM caches the evaluated
+# manifest by its content: clear that cache so the next build sees Artifacts/
+(cd "$ROOT" && swift package purge-cache >/dev/null 2>&1) || true
 echo "Built from:" && grep -v '^#' "$ROOT/deps.lock"
