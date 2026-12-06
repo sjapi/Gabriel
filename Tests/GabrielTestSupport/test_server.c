@@ -256,6 +256,10 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
         free(data);
         return ok;
     }
+    if (!strcmp(path, "/hang")) {   /* never answers; the request ends with the client or the server */
+        while (sleep_ms(c->server, 1000)) {}
+        return false;
+    }
     if (sscanf(path, "/delay/%d", &arg) == 1) {
         if (!sleep_ms(c->server, arg)) return false;
         return respond_text(c, 200, "ok", head);

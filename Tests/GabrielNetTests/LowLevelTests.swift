@@ -9,6 +9,18 @@ final class Server: Sendable {
     init() { raw = ts_server_start(nil, nil) }
     deinit { ts_server_stop(raw) }
     func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(ts_server_port(raw))\(path)")! }
+    /// Connections the server has accepted.
+    var connections: UInt32 { ts_server_connections(raw) }
+}
+
+/// Polls until the condition holds or the time is up.
+func eventually(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+    let deadline = Date().addingTimeInterval(seconds)
+    while !condition() {
+        if Date() > deadline { return false }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return true
 }
 
 @Suite struct HTTPClientTests {
