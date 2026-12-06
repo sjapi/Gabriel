@@ -533,7 +533,7 @@ static void ws_peer_close(ws_socket *w) {
         w->peer_reason[rl] = 0;
     }
     if (w->close_sent) {
-        if (!w->sending_control) w->done = true; /* the answer to our CLOSE */
+        w->done = true; /* the answer to our CLOSE: finish now, even if ours is still going out */
         return;
     }
     /* echo the code; curl does not answer a CLOSE itself */
