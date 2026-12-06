@@ -2,6 +2,8 @@
 
 ![Gabriel](.github/social-preview.jpg)
 
+[![CI](https://github.com/sjapi/Gabriel/actions/workflows/ci.yml/badge.svg)](https://github.com/sjapi/Gabriel/actions/workflows/ci.yml)
+
 **Networking for iOS and macOS.** Named after the archangel who carried messages.
 
 A small, fully open-source HTTP client: a C API on top of
