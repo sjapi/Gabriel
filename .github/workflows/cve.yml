@@ -1,6 +1,6 @@
 name: CVE check
 
-# Checks curl, OpenSSL and nghttp2 as pinned in deps.lock for known CVEs
+# Checks curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 as pinned in deps.lock for known CVEs
 # (scripts/check-cves.py: OSV plus each project's own advisories). A finding
 # fails the run; the daily and manual runs also open or update one issue per
 # CVE. Pull requests only report.
@@ -53,6 +53,7 @@ jobs:
           grep -E '^curl +8\.11\.0 +CVE-2025-10148 .* 8\.16\.0 ' old.txt
           grep -E '^openssl +3\.0\.0 +CVE-2023-0286 ' old.txt
           grep -E '^nghttp2 +1\.50\.0 +CVE-2024-28182 ' old.txt
+          grep -E '^ngtcp2 +1\.9\.0 +CVE-2024-52811 .* 1\.9\.1 ' old.txt
 
   check:
     runs-on: ubuntu-latest

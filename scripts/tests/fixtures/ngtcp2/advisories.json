@@ -1,0 +1,42 @@
+[
+ {
+  "cve_id": "CVE-2026-40170",
+  "ghsa_id": "GHSA-f523-465f-8c8f",
+  "html_url": "https://github.com/ngtcp2/ngtcp2/security/advisories/GHSA-f523-465f-8c8f",
+  "severity": "high",
+  "state": "published",
+  "summary": "qlog_parameters_set_transport_params_stack_overflow",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "ngtcp2"
+    },
+    "patched_versions": "1.22.1",
+    "vulnerable_functions": [],
+    "vulnerable_version_range": "<= 1.22.0"
+   }
+  ],
+  "withdrawn_at": null
+ },
+ {
+  "cve_id": "CVE-2024-52811",
+  "ghsa_id": "GHSA-4gmv-gf46-r4g5",
+  "html_url": "https://github.com/ngtcp2/ngtcp2/security/advisories/GHSA-4gmv-gf46-r4g5",
+  "severity": "high",
+  "state": "published",
+  "summary": "Acks not validated before logged to qlog leads to buffer overflow",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "ngtcp2"
+    },
+    "patched_versions": "1.9.1",
+    "vulnerable_functions": [],
+    "vulnerable_version_range": "v1.9.0"
+   }
+  ],
+  "withdrawn_at": null
+ }
+]

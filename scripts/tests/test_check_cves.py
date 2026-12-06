@@ -7,9 +7,12 @@ fields the checker reads:
   openssl/secjson.html       https://openssl-library.org/news/secjson/ (4 links kept)
   openssl/cve-*.json         https://openssl-library.org/news/secjson/cve-*.json
   nghttp2/advisories.json    https://api.github.com/repos/nghttp2/nghttp2/security-advisories
+  ngtcp2/advisories.json     https://api.github.com/repos/ngtcp2/ngtcp2/security-advisories
+  nghttp3/advisories.json    https://api.github.com/repos/ngtcp2/nghttp3/security-advisories (none yet)
 
 deps-current.lock is deps.lock at that date (curl 8.23.0, OpenSSL 4.1.1,
-nghttp2 1.71.0); deps-old.lock pins curl 8.11.0, OpenSSL 3.0.0, nghttp2 1.50.0.
+nghttp2 1.71.0, ngtcp2 1.26.0, nghttp3 1.19.0); deps-old.lock pins curl 8.11.0,
+OpenSSL 3.0.0, nghttp2 1.50.0, ngtcp2 1.9.0.
 
 Run: python3 -m unittest discover -s scripts/tests
 """
@@ -45,6 +48,8 @@ class FakeHttp:
         for p in (FIXTURES / "openssl").glob("cve-*.json"):
             self.routes[("GET", cc.OPENSSL_INDEX + p.name, None)] = f"openssl/{p.name}"
         self.routes[("GET", cc.NGHTTP2_ADVISORIES, None)] = "nghttp2/advisories.json"
+        self.routes[("GET", cc.NGTCP2_ADVISORIES, None)] = "ngtcp2/advisories.json"
+        self.routes[("GET", cc.NGHTTP3_ADVISORIES, None)] = "nghttp3/advisories.json"
         self.routes.update(overrides or {})
         self.calls = []
 
@@ -75,7 +80,8 @@ def by_cve(findings, library):
 class LockTests(unittest.TestCase):
     def test_parse_lock(self):
         self.assertEqual([(d.name, d.version) for d in CURRENT],
-                         [("curl", "8.23.0"), ("openssl", "4.1.1"), ("nghttp2", "1.71.0")])
+                         [("curl", "8.23.0"), ("openssl", "4.1.1"), ("nghttp2", "1.71.0"),
+                          ("ngtcp2", "1.26.0"), ("nghttp3", "1.19.0")])
         self.assertEqual(CURRENT[0].commit, "3163ec065643ba20709f190111f42c3e1fe95273")
         self.assertEqual(CURRENT[0].tag, "curl-8_23_0")
 
@@ -153,6 +159,22 @@ class VulnerableVersionTests(unittest.TestCase):
         self.assertEqual(found["CVE-2024-28182"].severity, "Medium")
         self.assertEqual(found["CVE-2026-27135"].fixed, "1.68.1")  # a "<=" range
 
+    def test_osv_flags_ngtcp2_1_9_0(self):
+        found = by_cve(cc.check_osv(FakeHttp(), OLD[3]), "ngtcp2")
+        self.assertIn("CVE-2024-52811", found)  # a range of the one version "= 1.9.0"
+        self.assertEqual(found["CVE-2026-40170"].fixed, "1.22.1")
+
+    def test_github_advisories_flag_ngtcp2_1_9_0(self):
+        found = by_cve(cc.check_ngtcp2_advisories(FakeHttp(), OLD[3]), "ngtcp2")
+        self.assertEqual(found["CVE-2024-52811"].fixed, "1.9.1")  # range "v1.9.0": that version only
+        self.assertEqual(found["CVE-2024-52811"].severity, "High")
+        self.assertEqual(found["CVE-2026-40170"].fixed, "1.22.1")
+        later = cc.Dep("ngtcp2", "v1.10.0", "0" * 40, "1.10.0")
+        self.assertNotIn("CVE-2024-52811", by_cve(cc.check_ngtcp2_advisories(FakeHttp(), later), "ngtcp2"))
+
+    def test_nghttp3_without_advisories_is_clean(self):
+        self.assertEqual(cc.check_nghttp3_advisories(FakeHttp(), CURRENT[4]), [])
+
     def test_old_lock_fails_and_merges_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             issues = pathlib.Path(tmp) / "issues.json"
@@ -164,6 +186,7 @@ class VulnerableVersionTests(unittest.TestCase):
             titles = [i["title"] for i in data]
             self.assertIn("CVE-2025-10148 in curl 8.11.0", titles)
             self.assertIn("CVE-2023-0286 in openssl 3.0.0", titles)
+            self.assertIn("CVE-2024-52811 in ngtcp2 1.9.0", titles)
             self.assertEqual(len(titles), len(set(titles)))
             body = next(i["body"] for i in data if i["title"] == "CVE-2025-10148 in curl 8.11.0")
             self.assertIn("8.16.0", body)
@@ -186,7 +209,7 @@ class CurrentVersionTests(unittest.TestCase):
         run_main(FIXTURES / "deps-current.lock", http)
         urls = {c[1] for c in http.calls}
         for url in (cc.OSV_QUERY, cc.CURL_FEED, cc.OPENSSL_INDEX, cc.NGHTTP2_ADVISORIES,
-                    cc.OPENSSL_INDEX + "cve-2023-0286.json"):
+                    cc.NGTCP2_ADVISORIES, cc.NGHTTP3_ADVISORIES, cc.OPENSSL_INDEX + "cve-2023-0286.json"):
             self.assertIn(url, urls)
 
 
@@ -230,6 +253,15 @@ class ErrorTests(unittest.TestCase):
 
     def test_github_advisories_wrong_shape(self):
         self.assert_fails_loudly({("GET", cc.NGHTTP2_ADVISORIES, None): b'{"message": "API rate limit exceeded"}'}, "rate limit")
+
+    def test_github_advisories_wrong_shape_where_empty_is_fine(self):
+        self.assert_fails_loudly({("GET", cc.NGHTTP3_ADVISORIES, None): b'{"message": "API rate limit exceeded"}'}, "rate limit")
+
+    def test_github_advisories_empty_where_some_are_known(self):
+        self.assert_fails_loudly({("GET", cc.NGTCP2_ADVISORIES, None): b"[]"}, "unexpected")
+
+    def test_ngtcp2_canary_empty(self):
+        self.assert_fails_loudly({self.osv_key(cc.CANARIES["ngtcp2"]): b"{}"}, "canary")
 
     def test_findings_still_reported_with_errors(self):
         overrides = {("GET", cc.CURL_FEED, None): cc.SourceError("HTTP 500")}
