@@ -1,7 +1,9 @@
 #!/bin/sh
-# Builds static OpenSSL, nghttp2 (HTTP/2) and libcurl from the pinned sources in
-# Vendor/ and packages them as Artifacts/COpenSSL.xcframework,
-# Artifacts/CNghttp2.xcframework and Artifacts/CCurl.xcframework.
+# Builds static OpenSSL, nghttp2 (HTTP/2), ngtcp2 + nghttp3 (QUIC and HTTP/3)
+# and libcurl from the pinned sources in Vendor/ and packages them as
+# Artifacts/COpenSSL.xcframework, Artifacts/CNghttp2.xcframework,
+# Artifacts/CNgtcp2.xcframework (ngtcp2 with its OpenSSL crypto helper),
+# Artifacts/CNghttp3.xcframework and Artifacts/CCurl.xcframework.
 #
 # Slices: iOS device (arm64), iOS simulator (arm64 + x86_64), macOS (arm64 +
 # x86_64). Each architecture is built on its own, then lipo joins them.
@@ -16,8 +18,13 @@ MACOS_MIN=14.0
 JOBS=$(sysctl -n hw.ncpu)
 
 command -v cmake >/dev/null || { echo "cmake is required: brew install cmake" >&2; exit 1; }
-[ -f "$ROOT/Vendor/curl/CMakeLists.txt" ] && [ -f "$ROOT/Vendor/nghttp2/CMakeLists.txt" ] ||
-    git -C "$ROOT" submodule update --init --checkout --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
+for lib in curl openssl nghttp2 ngtcp2 nghttp3; do
+    [ -n "$(ls -A "$ROOT/Vendor/$lib" 2>/dev/null)" ] ||
+        git -C "$ROOT" submodule update --init --checkout --depth 1 "Vendor/$lib"
+done
+# nghttp3 compiles its own submodule (the structured field parser)
+[ -f "$ROOT/Vendor/nghttp3/lib/sfparse/sfparse.c" ] ||
+    git -C "$ROOT/Vendor/nghttp3" submodule update --init --depth 1 lib/sfparse
 
 # slice         arch    openssl-target             sdk              min-version flag                       cmake system
 SLICES="
@@ -62,6 +69,38 @@ build_nghttp2() { # slice sdk minversion system arch
     cmake --install "$dir" >/dev/null
 }
 
+build_nghttp3() { # slice sdk minversion system arch
+    prefix=$WORK/$1/nghttp3
+    [ -f "$prefix/lib/libnghttp3.a" ] && return
+    dir=$WORK/$1/nghttp3-build
+    rm -rf "$dir"
+    cmake -S "$ROOT/Vendor/nghttp3" -B "$dir" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_SYSTEM_NAME="$4" -DCMAKE_OSX_SYSROOT="$2" -DCMAKE_OSX_ARCHITECTURES="$5" \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$3" -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
+        -DENABLE_LIB_ONLY=ON -DENABLE_SHARED_LIB=OFF -DENABLE_STATIC_LIB=ON -DBUILD_TESTING=OFF >/dev/null
+    cmake --build "$dir" -j"$JOBS" >/dev/null
+    cmake --install "$dir" >/dev/null
+}
+
+# ngtcp2 with libngtcp2_crypto_ossl: OpenSSL's own QUIC TLS API (3.5+), no fork
+build_ngtcp2() { # slice sdk minversion system arch
+    prefix=$WORK/$1/ngtcp2
+    [ -f "$prefix/lib/libngtcp2_crypto_ossl.a" ] && return
+    dir=$WORK/$1/ngtcp2-build
+    rm -rf "$dir"
+    cmake -S "$ROOT/Vendor/ngtcp2" -B "$dir" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_SYSTEM_NAME="$4" -DCMAKE_OSX_SYSROOT="$2" -DCMAKE_OSX_ARCHITECTURES="$5" \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$3" -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
+        -DENABLE_LIB_ONLY=ON -DENABLE_SHARED_LIB=OFF -DENABLE_STATIC_LIB=ON -DBUILD_TESTING=OFF \
+        -DENABLE_OPENSSL=ON -DOPENSSL_USE_STATIC_LIBS=ON \
+        -DOPENSSL_INCLUDE_DIR="$WORK/$1/openssl/include" \
+        -DOPENSSL_SSL_LIBRARY="$WORK/$1/openssl/lib/libssl.a" \
+        -DOPENSSL_CRYPTO_LIBRARY="$WORK/$1/openssl/lib/libcrypto.a" >/dev/null
+    cmake --build "$dir" -j"$JOBS" >/dev/null
+    cmake --install "$dir" >/dev/null
+    [ -f "$prefix/lib/libngtcp2_crypto_ossl.a" ] || { echo "ngtcp2: OpenSSL QUIC crypto helper not built" >&2; exit 1; }
+}
+
 build_curl() { # slice sdk minversion system arch
     prefix=$WORK/$1/curl
     [ -f "$prefix/lib/libcurl.a" ] && return
@@ -80,6 +119,12 @@ build_curl() { # slice sdk minversion system arch
         -DUSE_NGHTTP2=ON -DNGHTTP2_USE_STATIC_LIBS=ON \
         -DNGHTTP2_INCLUDE_DIR="$WORK/$1/nghttp2/include" \
         -DNGHTTP2_LIBRARY="$WORK/$1/nghttp2/lib/libnghttp2.a" \
+        -DUSE_NGTCP2=ON -DNGTCP2_USE_STATIC_LIBS=ON -DNGHTTP3_USE_STATIC_LIBS=ON \
+        -DNGTCP2_INCLUDE_DIR="$WORK/$1/ngtcp2/include" \
+        -DNGTCP2_LIBRARY="$WORK/$1/ngtcp2/lib/libngtcp2.a" \
+        -DNGTCP2_CRYPTO_OSSL_LIBRARY="$WORK/$1/ngtcp2/lib/libngtcp2_crypto_ossl.a" \
+        -DNGHTTP3_INCLUDE_DIR="$WORK/$1/nghttp3/include" \
+        -DNGHTTP3_LIBRARY="$WORK/$1/nghttp3/lib/libnghttp3.a" \
         -DCURL_ZLIB=ON -DCURL_USE_LIBPSL=OFF -DUSE_LIBIDN2=OFF \
         -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_USE_GSSAPI=OFF \
         -DCURL_DISABLE_DICT=ON -DCURL_DISABLE_FILE=ON -DCURL_DISABLE_FTP=ON -DCURL_DISABLE_GOPHER=ON \
@@ -89,6 +134,10 @@ build_curl() { # slice sdk minversion system arch
         -DCURL_DISABLE_KERBEROS_AUTH=ON -DCURL_DISABLE_NEGOTIATE_AUTH=ON >/dev/null
     # curl quietly turns HTTP/2 off when it cannot find nghttp2
     grep -q '^#define USE_NGHTTP2 1' "$dir/lib/curl_config.h" || { echo "curl: nghttp2 not found" >&2; exit 1; }
+    # HTTP/3: ngtcp2 + nghttp3 on OpenSSL's QUIC API (Gabriel's .http3)
+    for def in USE_NGTCP2 USE_NGHTTP3 OPENSSL_QUIC_API2; do
+        grep -q "^#define $def 1" "$dir/lib/curl_config.h" || { echo "curl: HTTP/3 disabled ($def)" >&2; exit 1; }
+    done
     # without SecTrust nothing is trusted: OpenSSL has no CA certificates here
     grep -q '^#define USE_APPLE_SECTRUST 1' "$dir/lib/curl_config.h" || { echo "curl: Apple SecTrust disabled" >&2; exit 1; }
     # Gabriel's WebSockets need curl's (gab_ws_open)
@@ -121,14 +170,22 @@ echo "$SLICES" | while read -r slice arch target sdk minflag system; do
     build_openssl "$slice" "$target" "$sdk" "$minflag"
     echo "==> $slice: nghttp2"
     build_nghttp2 "$slice" "$sdk" "$minversion" "$system" "$arch"
+    echo "==> $slice: nghttp3"
+    build_nghttp3 "$slice" "$sdk" "$minversion" "$system" "$arch"
+    echo "==> $slice: ngtcp2"
+    build_ngtcp2 "$slice" "$sdk" "$minversion" "$system" "$arch"
     echo "==> $slice: curl"
     build_curl "$slice" "$sdk" "$minversion" "$system" "$arch"
     libtool -static -o "$WORK/$slice/libopenssl.a" "$WORK/$slice/openssl/lib/libssl.a" \
         "$WORK/$slice/openssl/lib/libcrypto.a" 2>/dev/null
+    libtool -static -o "$WORK/$slice/libngtcp2.a" "$WORK/$slice/ngtcp2/lib/libngtcp2.a" \
+        "$WORK/$slice/ngtcp2/lib/libngtcp2_crypto_ossl.a" 2>/dev/null
     echo "==> $slice: hiding symbols"
     mkdir -p "$WORK/$slice/hidden"
     hide_symbols "$WORK/$slice/libopenssl.a" "$WORK/$slice/hidden/libopenssl.a"
     hide_symbols "$WORK/$slice/nghttp2/lib/libnghttp2.a" "$WORK/$slice/hidden/libnghttp2.a"
+    hide_symbols "$WORK/$slice/libngtcp2.a" "$WORK/$slice/hidden/libngtcp2.a"
+    hide_symbols "$WORK/$slice/nghttp3/lib/libnghttp3.a" "$WORK/$slice/hidden/libnghttp3.a"
     hide_symbols "$WORK/$slice/curl/lib/libcurl.a" "$WORK/$slice/hidden/libcurl.a"
 done
 
@@ -136,30 +193,36 @@ echo "$FAT" | while read -r slice a b; do
     [ -n "$slice" ] || continue
     echo "==> $slice: lipo $a + $b"
     # one set of headers serves both architectures, so they must not differ
-    for lib in openssl nghttp2 curl; do
+    for lib in openssl nghttp2 ngtcp2 nghttp3 curl; do
         diff -r "$WORK/$a/$lib/include" "$WORK/$b/$lib/include" >/dev/null ||
             { echo "$lib headers differ between $a and $b" >&2; exit 1; }
     done
     mkdir -p "$WORK/$slice/hidden"
-    for lib in libopenssl libnghttp2 libcurl; do
+    for lib in libopenssl libnghttp2 libngtcp2 libnghttp3 libcurl; do
         lipo -create "$WORK/$a/hidden/$lib.a" "$WORK/$b/hidden/$lib.a" -output "$WORK/$slice/hidden/$lib.a"
     done
 done
 
 echo "==> xcframeworks"
 rm -rf "$OUT" && mkdir -p "$OUT"
-ssl_args="" h2_args="" curl_args=""
+ssl_args="" h2_args="" tcp2_args="" h3_args="" curl_args=""
 # xcframework slice : the build whose headers it ships (identical for both archs, checked above)
 for pair in ios:ios sim:sim-arm64 macos:macos-arm64; do
     lib=$WORK/${pair%%:*}/hidden include=$WORK/${pair#*:}
     ssl_args="$ssl_args -library $lib/libopenssl.a -headers $include/openssl/include"
     h2_args="$h2_args -library $lib/libnghttp2.a -headers $include/nghttp2/include"
+    tcp2_args="$tcp2_args -library $lib/libngtcp2.a -headers $include/ngtcp2/include"
+    h3_args="$h3_args -library $lib/libnghttp3.a -headers $include/nghttp3/include"
     curl_args="$curl_args -library $lib/libcurl.a -headers $include/curl/include"
 done
 # shellcheck disable=SC2086
 xcodebuild -create-xcframework $ssl_args -output "$OUT/COpenSSL.xcframework" >/dev/null
 # shellcheck disable=SC2086
 xcodebuild -create-xcframework $h2_args -output "$OUT/CNghttp2.xcframework" >/dev/null
+# shellcheck disable=SC2086
+xcodebuild -create-xcframework $tcp2_args -output "$OUT/CNgtcp2.xcframework" >/dev/null
+# shellcheck disable=SC2086
+xcodebuild -create-xcframework $h3_args -output "$OUT/CNghttp3.xcframework" >/dev/null
 # shellcheck disable=SC2086
 xcodebuild -create-xcframework $curl_args -output "$OUT/CCurl.xcframework" >/dev/null
 cp "$ROOT/deps.lock" "$OUT/deps.lock"
