@@ -1,0 +1,4 @@
+# name tag commit — written by scripts/update-deps.sh
+curl curl-8_23_0 3163ec065643ba20709f190111f42c3e1fe95273
+openssl openssl-4.1.1 e6d19b7ea82019f3b12f1dc6c291e4d7bda36e39
+nghttp2 v1.71.0 80dcb8140af050fac91a7e6af4fc6dd013404bd1

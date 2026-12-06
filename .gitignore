@@ -2,3 +2,4 @@ Artifacts/
 .build-deps/
 .build/
 .swiftpm/
+__pycache__/
