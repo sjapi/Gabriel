@@ -31,7 +31,7 @@ typedef struct ts_server ts_server;
 /* Both NULL: plain HTTP. Otherwise PEM certificate chain and private key. */
 ts_server *ts_server_start(const char *cert_file, const char *key_file);
 /* Like ts_server_start; with http2 and TLS it also offers "h2" through ALPN and
- * serves the same routes over HTTP/2 (one stream at a time per connection). */
+ * serves the same routes over HTTP/2, the streams of a connection concurrently. */
 ts_server *ts_server_start_http2(const char *cert_file, const char *key_file, bool http2);
 uint16_t ts_server_port(const ts_server *server);
 /* TCP connections accepted so far. */

@@ -3,10 +3,12 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <nghttp2/nghttp2.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -306,16 +308,39 @@ static void serve(conn *c) {
 
 /* ---- HTTP/2 --------------------------------------------------------------- */
 
-/* Each HTTP/2 stream is served by the same routes: handle() writes an HTTP/1.1
- * response into a buffer, which is then sent as HTTP/2 headers and data.
- * Streams are handled one after another on the connection's thread, so
- * /delay blocks the other streams and /stream arrives in one piece. */
+/* Each HTTP/2 stream is served by the same routes: once its request is
+ * complete, a worker thread runs handle() into a buffer, and the connection
+ * thread sends that HTTP/1.1 response as HTTP/2 headers and data. Streams of
+ * one connection are therefore served concurrently (a /delay does not hold up
+ * the others), but each response body is sent in one piece once it is ready.
+ */
 
 typedef struct h2_stream {
     char method[16], path[512];
     char *headers, *body, *out;    /* request header lines, request body, response body */
     size_t headers_len, headers_cap, body_len, body_cap, out_len, out_cap, sent;
 } h2_stream;
+
+/* A stream's request, handled by a worker thread. */
+typedef struct h2_job {
+    struct h2_job *next;
+    struct h2_conn *h2;
+    int32_t stream_id;
+    char method[16], path[512];
+    char *headers, *body, *out;
+    size_t body_len, out_len;
+} h2_job;
+
+/* One HTTP/2 connection: state shared between its thread and its workers. */
+typedef struct h2_conn {
+    conn *c;
+    nghttp2_session *session;
+    pthread_mutex_t lock;
+    pthread_cond_t idle;
+    h2_job *done;                  /* finished jobs, guarded by lock */
+    int workers;                   /* running jobs, guarded by lock */
+    int wake[2];                   /* a worker writes a byte when it finishes */
+} h2_conn;
 
 static void h2_stream_free(h2_stream *st) {
     free(st->headers);
@@ -324,9 +349,17 @@ static void h2_stream_free(h2_stream *st) {
     free(st);
 }
 
+static void h2_job_free(h2_job *job) {
+    free(job->headers);
+    free(job->body);
+    free(job->out);
+    free(job);
+}
+
 static nghttp2_ssize h2_send(nghttp2_session *session, const uint8_t *data, size_t length, int flags, void *user) {
     (void)session, (void)flags;
-    return conn_write(user, data, length) ? (nghttp2_ssize)length : NGHTTP2_ERR_CALLBACK_FAILURE;
+    h2_conn *h = user;
+    return conn_write(h->c, data, length) ? (nghttp2_ssize)length : NGHTTP2_ERR_CALLBACK_FAILURE;
 }
 
 static int h2_begin_headers(nghttp2_session *session, const nghttp2_frame *frame, void *user) {
@@ -425,18 +458,53 @@ static int h2_respond(nghttp2_session *session, int32_t stream_id, h2_stream *st
     return nghttp2_submit_response2(session, stream_id, nva, count, st->out_len ? &provider : NULL);
 }
 
+static void *h2_worker(void *arg) {
+    h2_job *job = arg;
+    h2_conn *h = job->h2;
+    conn capture = {.server = h->c->server, .capture = true};
+    handle(&capture, job->method, job->path, job->headers, job->body ? job->body : "", job->body_len);
+    job->out = capture.out;
+    job->out_len = capture.out_len;
+    pthread_mutex_lock(&h->lock);
+    job->next = h->done;
+    h->done = job;
+    h->workers--;
+    (void)!write(h->wake[1], "x", 1);
+    pthread_cond_broadcast(&h->idle);
+    pthread_mutex_unlock(&h->lock);
+    return NULL;
+}
+
 static int h2_frame(nghttp2_session *session, const nghttp2_frame *frame, void *user) {
-    conn *c = user;
+    h2_conn *h = user;
     if ((frame->hd.type != NGHTTP2_HEADERS && frame->hd.type != NGHTTP2_DATA) ||
         !(frame->hd.flags & NGHTTP2_FLAG_END_STREAM))
         return 0;
     h2_stream *st = nghttp2_session_get_stream_user_data(session, frame->hd.stream_id);
     if (!st) return 0;
-    c->capture = true;
-    c->out_len = 0;
-    handle(c, st->method, st->path, st->headers, st->body ? st->body : "", st->body_len);
-    c->capture = false;
-    return h2_respond(session, frame->hd.stream_id, st, c->out, c->out_len) == 0 ? 0 : NGHTTP2_ERR_CALLBACK_FAILURE;
+
+    h2_job *job = calloc(1, sizeof *job);
+    job->h2 = h;
+    job->stream_id = frame->hd.stream_id;
+    memcpy(job->method, st->method, sizeof job->method);
+    memcpy(job->path, st->path, sizeof job->path);
+    job->headers = st->headers;
+    job->body = st->body;
+    job->body_len = st->body_len;
+    st->headers = st->body = NULL;
+    pthread_mutex_lock(&h->lock);
+    h->workers++;
+    pthread_mutex_unlock(&h->lock);
+    pthread_t t;
+    if (pthread_create(&t, NULL, h2_worker, job) != 0) {
+        pthread_mutex_lock(&h->lock);
+        h->workers--;
+        pthread_mutex_unlock(&h->lock);
+        h2_job_free(job);
+        return nghttp2_submit_rst_stream(session, NGHTTP2_FLAG_NONE, frame->hd.stream_id, NGHTTP2_INTERNAL_ERROR);
+    }
+    pthread_detach(t);
+    return 0;
 }
 
 static int h2_close(nghttp2_session *session, int32_t stream_id, uint32_t error, void *user) {
@@ -449,8 +517,31 @@ static int h2_close(nghttp2_session *session, int32_t stream_id, uint32_t error,
     return 0;
 }
 
+/* Sends the responses of finished workers; streams closed meanwhile are skipped. */
+static void h2_flush_jobs(h2_conn *h) {
+    char drain[64];
+    while (read(h->wake[0], drain, sizeof drain) > 0) {}
+    pthread_mutex_lock(&h->lock);
+    h2_job *job = h->done;
+    h->done = NULL;
+    pthread_mutex_unlock(&h->lock);
+    while (job) {
+        h2_job *next = job->next;
+        h2_stream *st = nghttp2_session_get_stream_user_data(h->session, job->stream_id);
+        if (st) h2_respond(h->session, job->stream_id, st, job->out ? job->out : "", job->out_len);
+        h2_job_free(job);
+        job = next;
+    }
+}
+
 /* Serves one HTTP/2 connection until the peer closes it. */
 static void serve_h2(conn *c) {
+    h2_conn h = {.c = c};
+    if (pipe(h.wake) != 0) return;
+    for (int i = 0; i < 2; i++) fcntl(h.wake[i], F_SETFL, O_NONBLOCK);
+    pthread_mutex_init(&h.lock, NULL);
+    pthread_cond_init(&h.idle, NULL);
+
     nghttp2_session_callbacks *cb;
     nghttp2_session_callbacks_new(&cb);
     nghttp2_session_callbacks_set_send_callback2(cb, h2_send);
@@ -459,19 +550,41 @@ static void serve_h2(conn *c) {
     nghttp2_session_callbacks_set_on_data_chunk_recv_callback(cb, h2_data);
     nghttp2_session_callbacks_set_on_frame_recv_callback(cb, h2_frame);
     nghttp2_session_callbacks_set_on_stream_close_callback(cb, h2_close);
-    nghttp2_session *session;
-    nghttp2_session_server_new(&session, cb, c);
+    nghttp2_session_server_new(&h.session, cb, &h);
     nghttp2_session_callbacks_del(cb);
 
     nghttp2_settings_entry settings = {NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, 100};
-    nghttp2_submit_settings(session, NGHTTP2_FLAG_NONE, &settings, 1);
+    nghttp2_submit_settings(h.session, NGHTTP2_FLAG_NONE, &settings, 1);
     uint8_t buf[16384];
-    while (nghttp2_session_send(session) == 0 &&
-           (nghttp2_session_want_read(session) || nghttp2_session_want_write(session))) {
+    while (nghttp2_session_send(h.session) == 0 &&
+           (nghttp2_session_want_read(h.session) || nghttp2_session_want_write(h.session))) {
+        if (!SSL_pending(c->ssl)) { /* TLS may already hold decrypted bytes that poll cannot see */
+            struct pollfd p[2] = {{.fd = c->fd, .events = POLLIN}, {.fd = h.wake[0], .events = POLLIN}};
+            if (poll(p, 2, -1) < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (p[1].revents & POLLIN) {
+                h2_flush_jobs(&h);
+                continue;
+            }
+        }
         long n = conn_read(c, buf, sizeof buf);
-        if (n <= 0 || nghttp2_session_mem_recv2(session, buf, (size_t)n) < 0) break;
+        if (n <= 0 || nghttp2_session_mem_recv2(h.session, buf, (size_t)n) < 0) break;
     }
-    nghttp2_session_del(session);
+
+    pthread_mutex_lock(&h.lock);
+    while (h.workers) pthread_cond_wait(&h.idle, &h.lock);
+    pthread_mutex_unlock(&h.lock);
+    for (h2_job *job = h.done, *next; job; job = next) {
+        next = job->next;
+        h2_job_free(job);
+    }
+    nghttp2_session_del(h.session);
+    close(h.wake[0]);
+    close(h.wake[1]);
+    pthread_mutex_destroy(&h.lock);
+    pthread_cond_destroy(&h.idle);
 }
 
 static void *conn_main(void *arg) {
@@ -594,7 +707,6 @@ uint16_t ts_server_port(const ts_server *s) { return s->port; }
 
 uint32_t ts_server_connections(const ts_server *s) { return atomic_load(&((ts_server *)s)->accepted); }
 uint32_t ts_server_resumed_sessions(const ts_server *s) { return atomic_load(&((ts_server *)s)->resumed); }
-
 void ts_server_stop(ts_server *s) {
     if (!s) return;
     atomic_store(&s->stopping, true);
