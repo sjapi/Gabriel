@@ -14,6 +14,10 @@
  *   /stream/<n>        chunked: n chunks "chunk-<i>\n", 30 ms apart
  *   /gzip              gzip-encoded "hello gzip " x 100
  *   /close             "ok" with Connection: close
+ *   /drop              "ok" with keep-alive, then the server closes the connection
+ *   /truncate          Content-Length: 100 but only 10 bytes, then close
+ *   /garbage           a reply that is not HTTP, then close
+ *   /empty             close without any reply
  *   /target?...        body is the request target (path and query)
  *   /auth/<token>      200 with "Authorization: Bearer <token>", otherwise 401
  *   /flaky/<key>/<n>   503 for the first n requests with that key (0-63), then 200 "attempt <i>"

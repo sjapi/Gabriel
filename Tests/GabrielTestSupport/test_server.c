@@ -264,6 +264,20 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
         respond(c, 200, NULL, "ok", 2, head, true);
         return false;
     }
+    if (!strcmp(path, "/drop")) { /* promises keep-alive, then closes */
+        respond_text(c, 200, "ok", head);
+        return false;
+    }
+    if (!strcmp(path, "/truncate")) { /* announces 100 bytes, sends 10, closes */
+        const char *h = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789";
+        conn_write(c, h, strlen(h));
+        return false;
+    }
+    if (!strcmp(path, "/garbage")) {
+        conn_write(c, "garbage\r\n\r\n", 11);
+        return false;
+    }
+    if (!strcmp(path, "/empty")) return false; /* closes without a response */
     return respond_text(c, 404, "not found", head);
 }
 
