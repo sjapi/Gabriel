@@ -410,10 +410,12 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
         #expect(socket.waitMessages(1))
     }
 
+    /// The server reads 2.5 MiB/s, so the message takes over 3 s to go out. Each PONG
+    /// is due 1 s after its PING: in one frame, the PING would wait for the whole message.
     @Test func pingsGoBetweenFragmentsOfALargeMessage() {
         let client = Client(pingInterval: 1)
         let socket = client.openSocket(server.wsURL("/ws?slow"))
-        let big = pattern(4 << 20)
+        let big = pattern(8 << 20)
         #expect(client.send(socket, big))
         #expect(socket.waitMessages(1, 20))
         #expect(!socket.isClosed, "\(socket.error.map { String(cString: gab_error_name($0)) } ?? "") \(socket.reason)")
