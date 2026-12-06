@@ -43,9 +43,10 @@ let once = Gabriel(baseURL: url) { $0.retry = .none }
 ```
 
 Over HTTP/2, a request the server did not process is sent again on a new
-connection, whatever its method, up to 5 times and apart from the limit above:
-when the server refuses the stream (`REFUSED_STREAM`), or closes the connection
-with a graceful `GOAWAY` that names an earlier stream as its last. A stream
+connection, whatever its method, up to 5 times: when the server refuses the
+stream (`REFUSED_STREAM`), or closes the connection with a graceful `GOAWAY`
+that names an earlier stream as its last. These retries take the place of the
+ones above: when all 6 attempts fail, `.receive` is thrown at once. A stream
 reset for any other reason, or a `GOAWAY` with an error code, throws
 `.protocolError` and is not repeated: the server may have acted on the request.
 

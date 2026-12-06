@@ -15,13 +15,18 @@ the system's networking policy:
 - **Proxies.** The system proxy and PAC settings are not read.
 - **Low Data Mode.** Constrained and expensive networks are not taken into
   account.
-- **App Transport Security** does not apply. Certificates are checked by
-  Gabriel itself: the system trust store through SecTrust, a CA file, and
-  optional public-key pinning.
+- **App Transport Security** does not apply. Certificates are checked
+  through SecTrust, a CA file, and optional public-key pinning; see
+  [Certificate Trust](https://sjapi.github.io/Gabriel/llms/CertificateTrust.md).
 - **HTTP cache.** There is no `URLCache`; responses are not cached.
 - **HTTP/3** is not built in. HTTPS requests use HTTP/2 when the server
   offers it, otherwise HTTP/1.1. `URLSession` can use HTTP/3 (QUIC).
 - **App size.** curl, OpenSSL and nghttp2 are linked statically; check your
   release build.
+- **App Review symbol scan.** Apple's private libraries use the same names as
+  OpenSSL, curl and nghttp2 (for example `OPENSSL_cleanse`), and App Review
+  flags such names as non-public symbols. Gabriel's copies are linked as
+  hidden symbols, so the app does not export them, even when it is not
+  stripped. Only the `gab_` C API is visible.
 - **Export compliance.** The App Store asks about encryption. Standard HTTPS
   usually qualifies for the exemption.
