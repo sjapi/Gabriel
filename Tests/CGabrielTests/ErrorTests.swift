@@ -7,10 +7,9 @@ import Testing
     let client = Client()
 
     @Test func timeoutFailsFast() {
-        let started = Date()
-        let r = client.fetch(server.url("/delay/3000"), timeout: 0.3)
+        // /hang never answers: only the 0.3 s timeout can end the request (fetch waits 15 s)
+        let r = client.fetch(server.url("/hang"), timeout: 0.3)
         #expect(r.error == GAB_ERR_TIMEOUT)
-        #expect(Date().timeIntervalSince(started) < 2)
         #expect(!r.message.isEmpty)
     }
 

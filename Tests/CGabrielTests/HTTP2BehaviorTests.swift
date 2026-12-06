@@ -13,16 +13,17 @@ import Testing
 
     @Test func slowStreamDoesNotHoldUpTheOthers() {
         let client = Client(caFile: ca)
-        let slow = client.start(server.url("/delay/1500"))
+        let slow = client.start(server.url("/hang"))   // never answers
         usleep(100_000)
         let fast = (0..<5).map { _ in client.start(server.url("/get")) }
         for r in fast {
-            #expect(r.wait(1), "a fast stream waited for the slow one")
+            #expect(r.wait(), "a fast stream waited for the slow one")
             #expect(r.error == GAB_OK && r.text == "GET /get")
         }
         #expect(slow.completions == 0)
-        #expect(slow.wait() && slow.error == GAB_OK)
         #expect(server.connections == 1)
+        gab_client_cancel(client.raw, slow.task)
+        #expect(slow.wait() && slow.error == GAB_ERR_CANCELLED)
     }
 
     // MARK: cancellation
@@ -30,22 +31,20 @@ import Testing
     @Test func cancellingOneStreamLeavesTheOthersRunning() {
         let client = Client(caFile: ca)
         let others = (0..<5).map { _ in client.start(server.url("/delay/400")) }
-        let victim = client.start(server.url("/delay/5000"))
+        let victim = client.start(server.url("/hang"))
         usleep(100_000)
-        let started = Date()
         #expect(gab_client_cancel(client.raw, victim.task))
-        #expect(victim.wait(1) && victim.error == GAB_ERR_CANCELLED)
-        #expect(Date().timeIntervalSince(started) < 1)
+        #expect(victim.wait() && victim.error == GAB_ERR_CANCELLED)
         for r in others { #expect(r.wait() && r.error == GAB_OK && r.text == "ok", "\(r.message)") }
         #expect(server.connections == 1)
     }
 
     @Test func connectionIsReusedAfterACancel() {
         let client = Client(caFile: ca)
-        let victim = client.start(server.url("/delay/5000"))
+        let victim = client.start(server.url("/hang"))
         usleep(100_000)
         gab_client_cancel(client.raw, victim.task)
-        #expect(victim.wait(2) && victim.error == GAB_ERR_CANCELLED)
+        #expect(victim.wait() && victim.error == GAB_ERR_CANCELLED)
         let next = client.fetch(server.url("/get"))
         #expect(next.error == GAB_OK && next.text == "GET /get")
         #expect(next.metrics.reused_connection)
@@ -68,7 +67,7 @@ import Testing
     @Test func cancellingOneTaskLeavesItsSiblings() async throws {
         let ca = self.ca
         let api = Gabriel { $0.caFile = ca }
-        let slow = Gabriel.Request(url: URL(string: server.url("/delay/5000"))!)
+        let slow = Gabriel.Request(url: URL(string: server.url("/hang"))!)
         let quick = Gabriel.Request(url: URL(string: server.url("/delay/300"))!)
         let victim = Task { try await api.data(for: slow) }
         async let a = api.data(for: quick)
