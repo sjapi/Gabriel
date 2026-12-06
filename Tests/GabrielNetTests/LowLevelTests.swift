@@ -13,8 +13,9 @@ final class Server: Sendable {
     var connections: UInt32 { ts_server_connections(raw) }
 }
 
-/// Polls until the condition holds or the time is up.
-func eventually(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+/// Polls until the condition holds or the time is up. The limit is generous: it only
+/// matters when the test fails, and a busy CI machine can stall for several seconds.
+func eventually(_ seconds: Double = 20, _ condition: () -> Bool) async -> Bool {
     let deadline = Date().addingTimeInterval(seconds)
     while !condition() {
         if Date() > deadline { return false }

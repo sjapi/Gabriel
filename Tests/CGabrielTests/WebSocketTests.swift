@@ -119,8 +119,9 @@ extension TestServer {
     var pings: UInt32 { ts_server_ws_pings(raw) }
 }
 
-/// Polls until the condition holds or the time is up.
-func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
+/// Polls until the condition holds or the time is up. The limit is generous: it only
+/// matters when the test fails, and a busy CI machine can stall for several seconds.
+func eventually(_ seconds: Double = 20, _ condition: () -> Bool) -> Bool {
     let deadline = Date().addingTimeInterval(seconds)
     while !condition() {
         if Date() > deadline { return false }
