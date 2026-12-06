@@ -322,6 +322,7 @@ static void serve(conn *c) {
  *                              below this stream (so it was not processed); then 200 "attempt <i>"
  *   /h2/goaway-after           200 "ok", then GOAWAY NO_ERROR naming this stream as the last
  *   /h2/reset-body             headers and 20000 of 100000 body bytes, then RST_STREAM INTERNAL_ERROR
+ *   /h2/big-header/<n>         200 with an X-Big header of n 'a' characters
  */
 
 typedef struct h2_stream {
@@ -540,6 +541,15 @@ static bool h2_special(h2_conn *h, int32_t id, h2_stream *st) {
         nghttp2_nv status = {(uint8_t *)":status", (uint8_t *)"200", 7, 3, NGHTTP2_NV_FLAG_NONE};
         nghttp2_data_provider2 provider = {.source.ptr = st, .read_callback = h2_read_body};
         nghttp2_submit_response2(session, id, &status, 1, &provider);
+        return true;
+    }
+    if (sscanf(st->path, "/h2/big-header/%d", &arg) == 1 && arg > 0 && arg <= 1 << 20) {
+        char *value = malloc((size_t)arg);
+        memset(value, 'a', (size_t)arg);
+        nghttp2_nv nva[2] = {{(uint8_t *)":status", (uint8_t *)"200", 7, 3, NGHTTP2_NV_FLAG_NONE},
+                             {(uint8_t *)"x-big", (uint8_t *)value, 5, (size_t)arg, NGHTTP2_NV_FLAG_NONE}};
+        nghttp2_submit_response2(session, id, nva, 2, NULL); /* nghttp2 copies the header block */
+        free(value);
         return true;
     }
     return false;

@@ -166,4 +166,37 @@ import Testing
         #expect(!next.metrics.reused_connection)
         #expect(server.connections == 2)
     }
+
+    // MARK: uploads and headers
+
+    @Test func uploadLargerThanTheFlowControlWindow() {
+        let body = pattern(3 * 1024 * 1024)   // the initial window is 64 KB
+        let r = Client(caFile: ca).fetch(server.url("/echo"), method: "PUT", body: body, timeout: 30)
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.httpVersion == 20)
+        #expect(r.metrics.bytes_sent == UInt64(body.count))
+        #expect(r.body == body)
+    }
+
+    @Test func parallelUploadsShareOneConnection() {
+        let client = Client(caFile: ca)
+        let bodies = (0..<4).map { Data(repeating: UInt8($0 + 1), count: 256 * 1024) }
+        let recorders = bodies.map { client.start(server.url("/echo"), method: "POST", body: $0, timeout: 30) }
+        for (body, r) in zip(bodies, recorders) {
+            #expect(r.wait(30) && r.error == GAB_OK, "\(r.message)")
+            #expect(r.body == body)
+        }
+        #expect(server.connections == 1)
+    }
+
+    @Test func largeHeadersSpanSeveralFrames() {
+        let client = Client(caFile: ca)
+        let value = String(repeating: "v", count: 20_000)   // more than one 16 KB frame: CONTINUATION
+        let sent = client.fetch(server.url("/headers"), headers: [("X-Big", value)])
+        #expect(sent.error == GAB_OK, "\(sent.message)")
+        #expect(sent.text.contains("x-big: \(value)"))
+        let received = client.fetch(server.url("/h2/big-header/20000"))
+        #expect(received.error == GAB_OK, "\(received.message)")
+        #expect(received.header("X-Big") == [String(repeating: "a", count: 20_000)])
+    }
 }
