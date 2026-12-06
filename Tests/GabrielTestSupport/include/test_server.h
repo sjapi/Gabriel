@@ -25,7 +25,7 @@
  *   /json              {"id":42,"full_name":"Anna","created_at":"2026-12-05T10:00:00Z"}
  *   /ws?...            WebSocket echo over HTTP/1.1; options (ping, headers, fragments,
  *                      close=<code>, silent, slow, drop, noread, deaf,
- *                      auth=<token>) are described in test_server.c
+ *                      badaccept, noupgrade, auth=<token>) are described in test_server.c
  *   /ws-reject         401 instead of a WebSocket handshake
  *
  * HTTP/2-only routes (/h2/rst, /h2/refuse, /h2/goaway, ...) are listed in test_server.c.

@@ -299,6 +299,18 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
         #expect(plain.code == 200)
     }
 
+    @Test func handshakeWithAWrongAcceptKeyOrNoUpgradeFails() {
+        let client = Client()
+        for option in ["badaccept", "noupgrade"] {
+            let socket = client.openSocket(server.wsURL("/ws?\(option)"))
+            #expect(socket.waitClose())
+            #expect(socket.error == GAB_ERR_HANDSHAKE, "\(option)")
+            #expect(socket.code == 101)
+            #expect(socket.events == ["close"], "no on_open for \(option)")
+            #expect(!socket.reason.isEmpty)
+        }
+    }
+
     @Test func invalidArgumentsAreRefused() {
         let client = Client()
         #expect(client.openSocket("ftp://127.0.0.1/ws").task == 0)

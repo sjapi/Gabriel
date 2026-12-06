@@ -366,6 +366,8 @@ static void ws_loop(conn *c, const char *path, const char *headers);
  *   slow       read about 1.3 MB/s (64 KiB per 50 ms)
  *   noread     stop reading after the handshake (keeps the connection for up to 30 s)
  *   deaf       record a CLOSE frame but neither answer it nor close the connection
+ *   badaccept  answer the handshake with a wrong Sec-WebSocket-Accept
+ *   noupgrade  answer the handshake without "Upgrade: websocket"
  *   auth=<t>   answer 401 unless the handshake has "Authorization: Bearer <t>" (t ends at '&')
  * The status code of the client's CLOSE frame is recorded (ts_server_ws_close_code), and
  * PINGs received are counted (ts_server_ws_pings). */
@@ -391,10 +393,12 @@ static void ws_serve(conn *c, const char *path, const char *headers) {
     SHA1((const unsigned char *)text, strlen(text), digest);
     unsigned char accept[64];
     EVP_EncodeBlock(accept, digest, SHA_DIGEST_LENGTH);
+    if (strstr(path, "badaccept")) accept[0] = accept[0] == 'A' ? 'B' : 'A';
     char reply[256];
     int rn = snprintf(reply, sizeof reply,
-                      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                      "Sec-WebSocket-Accept: %s\r\n\r\n", accept);
+                      "HTTP/1.1 101 Switching Protocols\r\n%sConnection: Upgrade\r\n"
+                      "Sec-WebSocket-Accept: %s\r\n\r\n",
+                      strstr(path, "noupgrade") ? "" : "Upgrade: websocket\r\n", accept);
     if (!conn_write(c, reply, (size_t)rn)) return;
     atomic_fetch_add(&c->server->ws_open, 1);
     ws_loop(c, path, headers);

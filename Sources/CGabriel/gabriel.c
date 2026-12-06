@@ -15,6 +15,9 @@
 #include "gabriel.h"
 
 #include <curl/curl.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+#include <openssl/sha.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,7 +66,9 @@ typedef struct ws_socket {
     bool ping_queued;               /* a PING waits in urgent */
     int peer_code, sent_code;
     char peer_reason[124];
-    gab_error failure;              /* GAB_ERR_PROTOCOL for a message too big */
+    gab_error failure;              /* set when the socket must fail */
+    const char *failure_detail;     /* static text for failure */
+    char accept[32];                /* the Sec-WebSocket-Accept the server must send */
     unsigned char *message;         /* fragments of the message being received */
     size_t message_length, message_cap;
     unsigned char control[125];     /* payload of the control frame being received */
@@ -319,6 +324,28 @@ static void deliver_response(transfer *t) {
 
 static void ws_opened(transfer *t);
 
+/* Whether a header of the latest response contains token, ignoring case. */
+static bool header_has(const transfer *t, const char *name, const char *token) {
+    size_t tl = strlen(token);
+    for (size_t i = 0; i < t->header_count; i++) {
+        if (strcasecmp(t->headers[i].name, name)) continue;
+        for (const char *v = t->headers[i].value; *v; v++)
+            if (!strncasecmp(v, token, tl)) return true;
+    }
+    return false;
+}
+
+/* Checks a 101 answer to a WebSocket handshake; returns NULL or what is wrong. */
+static const char *ws_check_handshake(const transfer *t) {
+    if (!header_has(t, "Upgrade", "websocket")) return "WebSocket handshake without Upgrade: websocket";
+    if (!header_has(t, "Connection", "upgrade")) return "WebSocket handshake without Connection: Upgrade";
+    for (size_t i = 0; i < t->header_count; i++) {
+        if (!strcasecmp(t->headers[i].name, "Sec-WebSocket-Accept"))
+            return strcmp(t->headers[i].value, t->ws->accept) ? "WebSocket handshake with a wrong Sec-WebSocket-Accept" : NULL;
+    }
+    return "WebSocket handshake without Sec-WebSocket-Accept";
+}
+
 static size_t on_header(char *line, size_t size, size_t count, void *user) {
     transfer *t = user;
     size_t len = size * count;
@@ -329,7 +356,14 @@ static size_t on_header(char *line, size_t size, size_t count, void *user) {
     if (t->ws && !t->ws->open && (line[0] == '\r' || line[0] == '\n')) { /* end of a response head */
         long status = 0;
         curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &status);
-        if (status == 101) ws_opened(t);
+        if (status != 101) return len;
+        const char *problem = ws_check_handshake(t);
+        if (problem) { /* RFC 6455 4.1: fail the connection */
+            t->ws->failure = GAB_ERR_HANDSHAKE;
+            t->ws->failure_detail = problem;
+            return 0;
+        }
+        ws_opened(t);
         return len;
     }
     char *colon = memchr(line, ':', len);
@@ -719,7 +753,9 @@ static void ws_complete(gab_client *c, transfer *t, CURLcode result) {
     ws_socket *w = t->ws;
     const char *detail = t->error[0] ? t->error : curl_easy_strerror(result);
     char message[96];
-    if (!w->open) {
+    if (!w->open && w->failure == GAB_ERR_HANDSHAKE) {
+        finish_with_code(c, t, GAB_ERR_HANDSHAKE, 101, w->failure_detail);
+    } else if (!w->open) {
         long status = 0;
         curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &status);
         if (status > 0 && (result == CURLE_HTTP_RETURNED_ERROR || result == CURLE_OK)) {
@@ -926,11 +962,11 @@ void gab_client_destroy(gab_client *c) {
 }
 
 /* Request headers as a curl list; *has_content_type tells whether one names Content-Type. */
-static struct curl_slist *header_list(const gab_request *request, bool *has_content_type) {
+static struct curl_slist *header_list(const gab_request *request, bool *has_content_type, const char *skip) {
     struct curl_slist *list = NULL;
     for (size_t i = 0; i < request->header_count; i++) {
         const gab_header *h = &request->headers[i];
-        if (!h->name || !h->value) continue;
+        if (!h->name || !h->value || (skip && !strcasecmp(h->name, skip))) continue;
         if (!strcasecmp(h->name, "Content-Type")) *has_content_type = true;
         size_t n = strlen(h->name) + strlen(h->value) + 3;
         char *line = malloc(n);
@@ -982,7 +1018,7 @@ gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_c
         memcpy(t->body, request->body, request->body_length);
     }
     bool has_content_type = false;
-    t->request_headers = header_list(request, &has_content_type);
+    t->request_headers = header_list(request, &has_content_type, NULL);
     /* curl would otherwise label every body application/x-www-form-urlencoded */
     if ((t->has_body || !strcmp(t->method, "POST")) && !has_content_type)
         t->request_headers = curl_slist_append(t->request_headers, "Content-Type:");
@@ -1017,8 +1053,22 @@ gab_task gab_ws_open(gab_client *c, const gab_request *request, const gab_ws_cal
     t->url = url;
     t->timeout = request->timeout;
     bool has_content_type = false;
-    t->request_headers = header_list(request, &has_content_type);
     t->ws = calloc(1, sizeof *t->ws);
+    /* our own key, so that the answer can be checked (curl does not check it) */
+    unsigned char nonce[16], digest[SHA_DIGEST_LENGTH];
+    char key[32], line[64], text[96];
+    if (RAND_bytes(nonce, sizeof nonce) != 1) {
+        free(t->ws);
+        t->ws = NULL;
+        transfer_free(t);
+        return 0;
+    }
+    EVP_EncodeBlock((unsigned char *)key, nonce, sizeof nonce);
+    snprintf(text, sizeof text, "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key);
+    SHA1((const unsigned char *)text, strlen(text), digest);
+    EVP_EncodeBlock((unsigned char *)t->ws->accept, digest, sizeof digest);
+    snprintf(line, sizeof line, "Sec-WebSocket-Key: %s", key);
+    t->request_headers = curl_slist_append(header_list(request, &has_content_type, "Sec-WebSocket-Key"), line);
     t->ws->callbacks = *callbacks;
     t->ws->client = c;
     t->ws->ping_interval = c->ws_ping_interval;
