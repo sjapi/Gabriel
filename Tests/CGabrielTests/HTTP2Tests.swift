@@ -92,6 +92,14 @@ import Testing
         #expect(slow.error == GAB_ERR_TIMEOUT)
     }
 
+    @Test(.enabled(if: liveTestsEnabled, "set GABRIEL_OFFLINE=1 to skip"))
+    func realSiteNegotiatesHTTP2() {
+        let r = Client().fetch("https://example.com/", timeout: 20)
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.status == 200)
+        #expect(r.httpVersion == 20)
+    }
+
     @Test func swiftConfigurationChoosesTheVersion() async throws {
         let ca = self.ca
         let automatic = Gabriel { $0.caFile = ca }
