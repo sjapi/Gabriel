@@ -87,6 +87,23 @@ build_curl() { # slice sdk minversion system
     cmake --install "$dir" >/dev/null
 }
 
+# Makes every symbol of a static library private extern: the app still links
+# it, but does not export it. Apple's private libboringssl, libcurl and
+# libapple_nghttp2 use the same names (_OPENSSL_cleanse, _BIO_s_socket, ...),
+# and App Review flags such names as non-public symbols. ld -r also covers the
+# assembly in OpenSSL, which -fvisibility=hidden would not.
+hide_symbols() { # in.a out.a
+    objs=$(mktemp -d "$WORK/hide.XXXXXX")
+    [ -z "$(ar -t "$1" | grep -v '^__.SYMDEF' | sort | uniq -d)" ] || { echo "$1: duplicate members" >&2; exit 1; }
+    (cd "$objs" && ar -x "$1" && rm -f __.SYMDEF*)
+    for o in "$objs"/*.o; do
+        ld -r -keep_private_externs -exported_symbols_list /dev/null "$o" -o "$o.hidden"
+        mv "$o.hidden" "$o"
+    done
+    rm -f "$2" && libtool -static -o "$2" "$objs"/*.o 2>/dev/null
+    rm -rf "$objs"
+}
+
 echo "$SLICES" | while read -r slice target sdk minflag system; do
     [ -n "$slice" ] || continue
     minversion=${minflag#*=}
@@ -98,15 +115,20 @@ echo "$SLICES" | while read -r slice target sdk minflag system; do
     build_curl "$slice" "$sdk" "$minversion" "$system"
     libtool -static -o "$WORK/$slice/libopenssl.a" "$WORK/$slice/openssl/lib/libssl.a" \
         "$WORK/$slice/openssl/lib/libcrypto.a" 2>/dev/null
+    echo "==> $slice: hiding symbols"
+    mkdir -p "$WORK/$slice/hidden"
+    hide_symbols "$WORK/$slice/libopenssl.a" "$WORK/$slice/hidden/libopenssl.a"
+    hide_symbols "$WORK/$slice/nghttp2/lib/libnghttp2.a" "$WORK/$slice/hidden/libnghttp2.a"
+    hide_symbols "$WORK/$slice/curl/lib/libcurl.a" "$WORK/$slice/hidden/libcurl.a"
 done
 
 echo "==> xcframeworks"
 rm -rf "$OUT" && mkdir -p "$OUT"
 ssl_args="" h2_args="" curl_args=""
 for slice in ios sim macos; do
-    ssl_args="$ssl_args -library $WORK/$slice/libopenssl.a -headers $WORK/$slice/openssl/include"
-    h2_args="$h2_args -library $WORK/$slice/nghttp2/lib/libnghttp2.a -headers $WORK/$slice/nghttp2/include"
-    curl_args="$curl_args -library $WORK/$slice/curl/lib/libcurl.a -headers $WORK/$slice/curl/include"
+    ssl_args="$ssl_args -library $WORK/$slice/hidden/libopenssl.a -headers $WORK/$slice/openssl/include"
+    h2_args="$h2_args -library $WORK/$slice/hidden/libnghttp2.a -headers $WORK/$slice/nghttp2/include"
+    curl_args="$curl_args -library $WORK/$slice/hidden/libcurl.a -headers $WORK/$slice/curl/include"
 done
 # shellcheck disable=SC2086
 xcodebuild -create-xcframework $ssl_args -output "$OUT/COpenSSL.xcframework" >/dev/null

@@ -23,5 +23,10 @@ the system's networking policy:
   offers it, otherwise HTTP/1.1. `URLSession` can use HTTP/3 (QUIC).
 - **App size.** curl, OpenSSL and nghttp2 are linked statically; check your
   release build.
+- **App Review symbol scan.** Apple's private libraries use the same names as
+  OpenSSL, curl and nghttp2 (for example `OPENSSL_cleanse`), and App Review
+  flags such names as non-public symbols. Gabriel's copies are linked as
+  hidden symbols, so the app does not export them, even when it is not
+  stripped. Only the `gab_` C API is visible.
 - **Export compliance.** The App Store asks about encryption. Standard HTTPS
   usually qualifies for the exemption.
