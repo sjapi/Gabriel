@@ -81,6 +81,8 @@ build_curl() { # slice sdk minversion system
         -DCURL_DISABLE_KERBEROS_AUTH=ON -DCURL_DISABLE_NEGOTIATE_AUTH=ON >/dev/null
     # curl quietly turns HTTP/2 off when it cannot find nghttp2
     grep -q '^#define USE_NGHTTP2 1' "$dir/lib/curl_config.h" || { echo "curl: nghttp2 not found" >&2; exit 1; }
+    # without SecTrust nothing is trusted: OpenSSL has no CA certificates here
+    grep -q '^#define USE_APPLE_SECTRUST 1' "$dir/lib/curl_config.h" || { echo "curl: Apple SecTrust disabled" >&2; exit 1; }
     # Gabriel's WebSockets need curl's (gab_ws_open)
     ! grep -q '^#define CURL_DISABLE_WEBSOCKETS 1' "$dir/lib/curl_config.h" || { echo "curl: WebSockets disabled" >&2; exit 1; }
     cmake --build "$dir" -j"$JOBS" >/dev/null

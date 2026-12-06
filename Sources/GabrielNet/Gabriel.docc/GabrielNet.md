@@ -59,6 +59,7 @@ source: the C core, libcurl, OpenSSL and nghttp2 (HTTP/2).
 
 ### Platform and Internals
 
+- <doc:CertificateTrust>
 - <doc:AppleLimits>
 - <doc:CAPI>
 - ``Gabriel/HTTPVersion``

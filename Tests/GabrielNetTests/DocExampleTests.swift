@@ -95,6 +95,18 @@ private func json(_ text: String, status: Int = 200) -> Gabriel.Response {
         #expect(Gabriel.Retry(limit: 4, baseDelay: 0.5).limit == 4)
     }
 
+    @Test func certificateTrust() {
+        let api = Gabriel(baseURL: url) {
+            $0.pinnedPublicKey = "sha256//<current key hash>;sha256//<next key hash>"
+        }
+        #expect(api.configuration.caFile == nil)
+        let stagingURL = url
+        let staging = Gabriel(baseURL: stagingURL) {
+            $0.caFile = Bundle.main.path(forResource: "staging-ca", ofType: "pem")
+        }
+        #expect(staging.configuration.pinnedPublicKey == nil)
+    }
+
     @Test func signingIn() async throws {
         let session = Session()
         let api = Gabriel(baseURL: url) {
