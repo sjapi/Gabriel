@@ -116,6 +116,7 @@ extension TestServer {
     var webSocketsOpen: Int32 { ts_server_ws_open(raw) }
     var lastCloseCode: Int32 { ts_server_ws_close_code(raw) }
     var pongs: UInt32 { ts_server_ws_pongs(raw) }
+    var pings: UInt32 { ts_server_ws_pings(raw) }
 }
 
 /// Polls until the condition holds or the time is up.
@@ -343,6 +344,7 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
         #expect(socket.waitOpen())
         usleep(600_000)
         #expect(!socket.isClosed)
+        #expect(server.pings >= 3, "PINGs reach the server")
         client.send(socket, "still here")
         #expect(socket.waitMessages(1))
     }

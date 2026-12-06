@@ -34,6 +34,7 @@ struct ts_server {
     atomic_uint resumed;
     atomic_uint hits[64];          /* per key, for /flaky and /retry-after */
     atomic_uint ws_pongs;          /* PONG frames received by /ws */
+    atomic_uint ws_pings;          /* PING frames received by /ws */
     atomic_int ws_close_code;      /* status code of the last CLOSE frame /ws received */
     atomic_int ws_open;            /* /ws connections currently open */
     pthread_mutex_t lock;
@@ -360,7 +361,8 @@ static void ws_loop(conn *c, const char *path, const char *headers);
  *   drop       close the connection right after the handshake, without a CLOSE frame
  *   deaf       record a CLOSE frame but neither answer it nor close the connection
  *   auth=<t>   answer 401 unless the handshake has "Authorization: Bearer <t>" (t ends at '&')
- * The status code of the client's CLOSE frame is recorded (ts_server_ws_close_code). */
+ * The status code of the client's CLOSE frame is recorded (ts_server_ws_close_code), and
+ * PINGs received are counted (ts_server_ws_pings). */
 static void ws_serve(conn *c, const char *path, const char *headers) {
     size_t kl = 0;
     const char *key = header_value(headers, "Sec-WebSocket-Key", &kl);
@@ -430,6 +432,7 @@ static void ws_loop(conn *c, const char *path, const char *headers) {
             append(&msg, &msg_len, &msg_cap, payload, len);
             if (fin && !ws_send(c, msg_opcode, true, msg ? msg : "", msg_len)) break;
         } else if (opcode == 0x9) {
+            atomic_fetch_add(&c->server->ws_pings, 1);
             if (!silent && !ws_send(c, 0xA, true, payload, len)) break;
         } else if (opcode == 0xA) {
             atomic_fetch_add(&c->server->ws_pongs, 1);
@@ -986,6 +989,7 @@ uint16_t ts_server_port(const ts_server *s) { return s->port; }
 
 uint32_t ts_server_connections(const ts_server *s) { return atomic_load(&((ts_server *)s)->accepted); }
 uint32_t ts_server_resumed_sessions(const ts_server *s) { return atomic_load(&((ts_server *)s)->resumed); }
+uint32_t ts_server_ws_pings(const ts_server *s) { return atomic_load(&((ts_server *)s)->ws_pings); }
 uint32_t ts_server_ws_pongs(const ts_server *s) { return atomic_load(&((ts_server *)s)->ws_pongs); }
 int ts_server_ws_open(const ts_server *s) { return atomic_load(&((ts_server *)s)->ws_open); }
 int ts_server_ws_close_code(const ts_server *s) { return atomic_load(&((ts_server *)s)->ws_close_code); }

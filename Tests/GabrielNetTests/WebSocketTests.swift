@@ -8,6 +8,8 @@ extension Server {
     var webSocketsOpen: Int32 { ts_server_ws_open(raw) }
     /// Status code of the last CLOSE frame the server received.
     var lastCloseCode: Int32 { ts_server_ws_close_code(raw) }
+    /// PING frames the server received.
+    var pings: UInt32 { ts_server_ws_pings(raw) }
 }
 
 /// Polls until the condition holds or the time is up.
@@ -51,7 +53,6 @@ private func eventually(_ seconds: Double = 5, _ condition: () -> Bool) async ->
             return count
         }
         try await socket.send("one")
-        try await Task.sleep(for: .milliseconds(50))
         await socket.close(code: 4001, reason: "done")
         #expect(try await reader.value == 1)
         #expect(socket.closeCode == 4001)
@@ -192,6 +193,7 @@ private func eventually(_ seconds: Double = 5, _ condition: () -> Bool) async ->
         let api = Gabriel(baseURL: server.url("/")) { $0.webSocketPingInterval = 0.1 }
         let socket = try await api.webSocket("ws")
         try await Task.sleep(for: .milliseconds(500))
+        #expect(server.pings >= 2, "PINGs reach the server")
         try await socket.send("alive")
         var iterator = socket.messages.makeAsyncIterator()
         #expect(try await iterator.next() == .text("alive"))

@@ -50,6 +50,8 @@ uint32_t ts_server_connections(const ts_server *server);
 uint32_t ts_server_resumed_sessions(const ts_server *server);
 /* Requests seen so far with this key (0-63) by /flaky, /retry-after and the /h2 routes. */
 uint32_t ts_server_hits(const ts_server *server, int key);
+/* PING frames received by /ws so far. */
+uint32_t ts_server_ws_pings(const ts_server *server);
 /* PONG frames received by /ws so far. */
 uint32_t ts_server_ws_pongs(const ts_server *server);
 /* /ws connections currently open. */
