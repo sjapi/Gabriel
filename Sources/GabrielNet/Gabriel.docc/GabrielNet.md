@@ -18,7 +18,8 @@ try await api.delete("users/42")
 
 Every call checks the status, retries what is safe to retry, refreshes expired
 tokens and decodes JSON. Everything underneath is open source and built from
-source: the C core, libcurl, OpenSSL and nghttp2 (HTTP/2).
+source: the C core, libcurl, OpenSSL, nghttp2 (HTTP/2), and ngtcp2 with
+nghttp3 (HTTP/3).
 
 ## Topics
 
@@ -60,6 +61,7 @@ source: the C core, libcurl, OpenSSL and nghttp2 (HTTP/2).
 ### Platform and Internals
 
 - <doc:CertificateTrust>
+- <doc:HTTP3>
 - <doc:AppleLimits>
 - <doc:CAPI>
 - ``Gabriel/HTTPVersion``

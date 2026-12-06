@@ -19,10 +19,11 @@ the system's networking policy:
   through SecTrust, a CA file, and optional public-key pinning; see
   <doc:CertificateTrust>.
 - **HTTP cache.** There is no `URLCache`; responses are not cached.
-- **HTTP/3** is not built in. HTTPS requests use HTTP/2 when the server
-  offers it, otherwise HTTP/1.1. `URLSession` can use HTTP/3 (QUIC).
-- **App size.** curl, OpenSSL and nghttp2 are linked statically; check your
-  release build.
+- **HTTP/3** is used only with ``Gabriel/HTTPVersion/http3`` (see <doc:HTTP3>);
+  it is not discovered from `Alt-Svc` headers or DNS HTTPS records as in
+  `URLSession`.
+- **App size.** curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 are linked
+  statically; check your release build.
 - **App Review symbol scan.** Apple's private libraries use the same names as
   OpenSSL, curl and nghttp2 (for example `OPENSSL_cleanse`), and App Review
   flags such names as non-public symbols. Gabriel's copies are linked as

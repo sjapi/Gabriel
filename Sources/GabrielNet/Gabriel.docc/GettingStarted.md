@@ -39,7 +39,8 @@ for `https://api.example.com/v1/users`. A full URL is used as is.
 Over HTTPS, Gabriel asks for HTTP/2 during the TLS handshake and uses it when
 the server agrees; otherwise it uses HTTP/1.1. Plain `http://` URLs always use
 HTTP/1.1. With HTTP/2, parallel requests to one host share one connection.
-``Gabriel/Response/httpVersion`` tells which version answered: 20 or 11.
+``Gabriel/Response/httpVersion`` tells which version answered: 20 or 11
+(30 for HTTP/3).
 
 To always use HTTP/1.1, for example to debug, to work around a server or proxy
 with broken HTTP/2, or to compare speed:
@@ -49,6 +50,9 @@ let api = Gabriel(baseURL: url) {
     $0.httpVersion = .http1
 }
 ```
+
+For hosts that serve HTTP/3, `.http3` tries QUIC first and falls back to
+HTTP/2; see <doc:HTTP3>.
 
 ## Read JSON
 

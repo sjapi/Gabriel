@@ -219,7 +219,9 @@ static gab_error map_error(CURLcode code) {
     case CURLE_WEIRD_SERVER_REPLY:
     case CURLE_BAD_CONTENT_ENCODING:
     case CURLE_HTTP2:
-    case CURLE_HTTP2_STREAM: return GAB_ERR_PROTOCOL;
+    case CURLE_HTTP2_STREAM:
+    case CURLE_HTTP3: return GAB_ERR_PROTOCOL;
+    case CURLE_QUIC_CONNECT_ERROR: return GAB_ERR_CONNECT;
     case CURLE_ABORTED_BY_CALLBACK: return GAB_ERR_CANCELLED;
     default: return GAB_ERR_INTERNAL;
     }
@@ -751,9 +753,11 @@ static void configure(gab_client *c, transfer *t) {
     if (c->http_version == GAB_HTTP_1_1) {
         curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
     } else {
-        curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
+        /* HTTP/3: QUIC first, TCP (HTTP/2 or 1.1) as curl's fallback race */
+        curl_easy_setopt(e, CURLOPT_HTTP_VERSION,
+                         (long)(c->http_version == GAB_HTTP_3 ? CURL_HTTP_VERSION_3 : CURL_HTTP_VERSION_2TLS));
         /* wait for a connection still in its handshake: if it turns out to be
-           HTTP/2, parallel requests share it instead of opening more */
+           HTTP/2 or HTTP/3, parallel requests share it instead of opening more */
         curl_easy_setopt(e, CURLOPT_PIPEWAIT, 1L);
     }
     if (t->timeout > 0) curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, (long)(t->timeout * 1000));
@@ -1039,7 +1043,8 @@ gab_client *gab_client_create(const gab_config *config) {
     c->pin = dup_or_null(cfg.pinned_public_key);
     c->connect_timeout = cfg.connect_timeout > 0 ? cfg.connect_timeout : 15;
     c->ws_ping_interval = cfg.ws_ping_interval > 0 ? cfg.ws_ping_interval : 0;
-    c->http_version = cfg.http_version == GAB_HTTP_1_1 ? GAB_HTTP_1_1 : GAB_HTTP_AUTOMATIC;
+    c->http_version = cfg.http_version == GAB_HTTP_1_1 || cfg.http_version == GAB_HTTP_3 ? cfg.http_version
+                                                                                          : GAB_HTTP_AUTOMATIC;
     curl_multi_setopt(c->multi, CURLMOPT_MAX_HOST_CONNECTIONS,
                       (long)(cfg.max_connections_per_host ? cfg.max_connections_per_host : 6));
     pthread_mutex_init(&c->lock, NULL);

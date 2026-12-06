@@ -1,0 +1,291 @@
+import CGabriel
+import Foundation
+import GabrielNet
+import GabrielTestSupport
+import Testing
+
+/// HTTP/3 against the test server's QUIC endpoint (ngtcp2 + nghttp3 in process).
+/// The 0.1.0 release zips have no ngtcp2 and nghttp3: with them (GABRIEL_LOCAL_DEPS=0)
+/// the suite is skipped.
+@Suite(.serialized, .enabled(if: ts_server_http3_supported(), "built without ngtcp2 and nghttp3"))
+struct HTTP3Tests {
+    let server = TestServer(http3: false)
+    let ca = Resources.path("test-ca.pem")
+
+    func client(_ version: gab_http_version = GAB_HTTP_3, pin: String? = nil) -> Client {
+        Client(caFile: ca, pin: pin, httpVersion: version)
+    }
+
+    // MARK: choosing the version
+
+    @Test func http3Negotiates() {
+        let r = client().fetch(server.url("/get"))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.httpVersion == 30)
+        #expect(r.status == 200)
+        #expect(r.text == "GET /get")
+        #expect(server.h3Connections == 1)
+        #expect(r.metrics.connect > 0 && r.metrics.tls_handshake > 0 && r.metrics.first_byte > 0)
+    }
+
+    @Test func automaticStaysOnTCP() {
+        let r = client(GAB_HTTP_AUTOMATIC).fetch(server.url("/get"))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.httpVersion == 20)
+        #expect(server.h3Connections == 0)
+    }
+
+    @Test func http1StaysOnTCP() {
+        let r = client(GAB_HTTP_1_1).fetch(server.url("/get"))
+        #expect(r.httpVersion == 11)
+        #expect(server.h3Connections == 0)
+    }
+
+    @Test func plainHTTPUsesHTTP1() {
+        let plain = TestServer()
+        let r = client().fetch(plain.url("/get"))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.httpVersion == 11)
+    }
+
+    // MARK: fallback
+
+    @Test func fallsBackToHTTP2WithoutQUIC() {
+        let tcpOnly = TestServer(tls: true, http2: true)   // nothing listens on the UDP port
+        let r = client().fetch(tcpOnly.url("/get"))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.httpVersion == 20)
+        #expect(r.metrics.total < 2)
+    }
+
+    @Test func fallsBackToHTTP2WhenUDPIsBlocked() {
+        let blocked = TestServer(http3: true)              // the UDP port drops every packet
+        let r = client().fetch(blocked.url("/get"))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.httpVersion == 20)
+        #expect(blocked.h3Connections == 0)
+        // TCP starts after curl's head start of 100-200 ms for QUIC, not after a timeout
+        #expect(r.metrics.total < 2)
+        let again = client().fetch(blocked.url("/get"))
+        #expect(again.httpVersion == 20)
+    }
+
+    @Test func fallsBackToHTTP1() {
+        let http1Only = TestServer(tls: true)
+        let r = client().fetch(http1Only.url("/get"))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.httpVersion == 11)
+    }
+
+    // MARK: requests
+
+    @Test func bodiesAndHeaders() {
+        let client = client()
+        let echo = client.fetch(server.url("/echo"), method: "POST", headers: [("Content-Type", "text/x-test")],
+                                body: Data("ping".utf8))
+        #expect(echo.httpVersion == 30)
+        #expect(echo.text == "ping")
+        #expect(echo.header("Content-Type") == ["text/x-test"])
+        #expect(echo.metrics.bytes_sent == 4)
+
+        #expect(client.fetch(server.url("/method"), method: "PUT", body: Data()).text == "PUT")
+        #expect(client.fetch(server.url("/method"), method: "DELETE").text == "DELETE")
+        let sent = client.fetch(server.url("/headers"), headers: [("X-Token", "abc")])
+        #expect(sent.text.lowercased().contains("x-token: abc"))
+
+        let out = client.fetch(server.url("/headers-out"))
+        #expect(out.header("X-Custom") == ["hello"])
+        #expect(out.header("x-multi") == ["a", "b"])
+        #expect(client.fetch(server.url("/gzip")).text == String(repeating: "hello gzip ", count: 100))
+        let head = client.fetch(server.url("/get"), method: "HEAD")
+        #expect(head.status == 200 && head.body.isEmpty)
+        #expect(server.h3Connections == 1)
+    }
+
+    @Test func redirectsAndStatuses() {
+        let client = client()
+        let redirected = client.fetch(server.url("/redirect/3"))
+        #expect(redirected.httpVersion == 30)
+        #expect(redirected.text == "GET /get")
+        #expect(redirected.metrics.redirects == 3)
+        let missing = client.fetch(server.url("/status/404"))
+        #expect(missing.error == GAB_OK && missing.status == 404)
+        #expect(client.fetch(server.url("/status/204")).status == 204)
+    }
+
+    @Test func largeDownloadPassesFlowControl() {
+        // the server's windows are 256 KiB per stream and 1 MiB per connection
+        let size = 8 << 20
+        let r = client().fetch(server.url("/bytes/\(size)"), timeout: 30)
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.httpVersion == 30)
+        #expect(r.body == pattern(size))
+        #expect(r.metrics.bytes_received == UInt64(size))
+    }
+
+    @Test func largeUploadPassesFlowControl() {
+        let size = 4 << 20
+        let body = pattern(size)
+        let r = client().fetch(server.url("/echo"), method: "POST", body: body, timeout: 30)
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.httpVersion == 30)
+        #expect(r.body == body)
+        #expect(r.metrics.bytes_sent == UInt64(size))
+    }
+
+    // MARK: one connection, many streams
+
+    @Test func parallelRequestsShareOneConnection() {
+        let client = client()
+        let recorders = (0..<20).map { i in client.start(server.url("/bytes/\(10_000 + i)")) }
+        for (i, r) in recorders.enumerated() {
+            #expect(r.wait() && r.error == GAB_OK, "\(r.message)")
+            #expect(r.httpVersion == 30)
+            #expect(r.body == pattern(10_000 + i))
+        }
+        #expect(server.h3Connections == 1)
+        #expect(recorders.filter { $0.metrics.reused_connection }.count == 19)
+    }
+
+    @Test func streamsRunConcurrently() {
+        let client = client()
+        client.fetch(server.url("/get"))   // open the connection first
+        let start = Date()
+        let recorders = (0..<5).map { _ in client.start(server.url("/delay/300")) }
+        for r in recorders { #expect(r.wait() && r.error == GAB_OK && r.httpVersion == 30) }
+        #expect(Date().timeIntervalSince(start) < 1.2, "five 300 ms requests overlap on one connection")
+        #expect(server.h3Connections == 1)
+    }
+
+    @Test func connectionIsReused() {
+        let client = client()
+        let first = client.fetch(server.url("/get"))
+        let second = client.fetch(server.url("/get"))
+        #expect(first.httpVersion == 30 && second.httpVersion == 30)
+        #expect(!first.metrics.reused_connection)
+        #expect(second.metrics.reused_connection)
+        #expect(server.h3Connections == 1)
+    }
+
+    @Test func cancellingOneStreamLeavesTheOthers() {
+        let client = client()
+        client.fetch(server.url("/get"))
+        let hanging = client.start(server.url("/hang"), timeout: 30)
+        let others = (0..<3).map { _ in client.start(server.url("/delay/200")) }
+        usleep(50_000)
+        #expect(gab_client_cancel(client.raw, hanging.task))
+        #expect(hanging.wait() && hanging.error == GAB_ERR_CANCELLED)
+        for r in others { #expect(r.wait() && r.error == GAB_OK && r.text == "ok") }
+        let after = client.fetch(server.url("/get"))
+        #expect(after.error == GAB_OK && after.metrics.reused_connection)
+        #expect(server.h3Connections == 1)
+    }
+
+    @Test func timeoutEndsOnlyThatStream() {
+        let client = client()
+        let slow = client.fetch(server.url("/hang"), timeout: 0.3)
+        #expect(slow.error == GAB_ERR_TIMEOUT)
+        let after = client.fetch(server.url("/get"))
+        #expect(after.error == GAB_OK && after.httpVersion == 30)
+        #expect(server.h3Connections == 1)
+    }
+
+    @Test func streamResetFailsOnlyThatRequest() {
+        let client = client()
+        client.fetch(server.url("/get"))
+        let other = client.start(server.url("/delay/200"))
+        let reset = client.fetch(server.url("/h3/reset"))
+        #expect(reset.error != GAB_OK)
+        #expect(reset.error != GAB_ERR_CANCELLED)
+        #expect(other.wait() && other.error == GAB_OK)
+        #expect(server.h3Connections == 1)
+    }
+
+    // MARK: the server closes the connection
+
+    @Test func serverClosingAnIdleConnection() {
+        let client = client()
+        let r = client.fetch(server.url("/h3/close-after"))
+        #expect(r.error == GAB_OK && r.text == "ok" && r.httpVersion == 30)
+        // curl looks at an idle connection's incoming packets at most once a second
+        // before reusing it; a request that races the close fails like over TCP
+        usleep(1_100_000)
+        let next = client.fetch(server.url("/get"))
+        #expect(next.error == GAB_OK, "\(next.message)")
+        #expect(next.httpVersion == 30)
+        #expect(!next.metrics.reused_connection)
+        #expect(server.h3Connections == 2)
+    }
+
+    @Test func serverClosingMidRequest() {
+        let client = client()
+        client.fetch(server.url("/get"))
+        let waiting = client.start(server.url("/delay/1000"))
+        let closed = client.fetch(server.url("/h3/close"))
+        #expect(closed.error != GAB_OK)
+        // curl sends a request again on a new connection when the old one died
+        // before any of its response arrived
+        #expect(waiting.wait())
+        #expect(waiting.error == GAB_OK ? waiting.text == "ok" : waiting.error != GAB_ERR_CANCELLED)
+        let next = client.fetch(server.url("/get"))
+        #expect(next.error == GAB_OK, "\(next.message)")
+        #expect(next.httpVersion == 30)
+        #expect(server.h3Connections == 2)
+    }
+
+    // MARK: TLS
+
+    @Test func untrustedCertificateFails() {
+        let r = Client(httpVersion: GAB_HTTP_3).fetch(server.url("/get"))   // the system store
+        #expect(r.error == GAB_ERR_TLS, "\(r.message)")
+        #expect(server.h3Connections >= 1, "QUIC was tried")
+    }
+
+    @Test func pinnedKeyMatches() {
+        let r = client(pin: Resources.pin).fetch(server.url("/get"))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.httpVersion == 30)
+    }
+
+    @Test func wrongPinFails() {
+        let wrong = "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        let r = client(pin: wrong).fetch(server.url("/get"))
+        #expect(r.error == GAB_ERR_TLS, "\(r.message)")
+        #expect(server.h3Connections >= 1, "QUIC was tried")
+    }
+
+    // MARK: other layers
+
+    @Test func webSocketsStayOnHTTP1() {
+        let client = client()
+        let socket = client.openSocket(server.wsURL("/ws"))
+        #expect(socket.waitOpen())
+        #expect(socket.httpVersion == 11)
+        #expect(client.close(socket))
+        #expect(socket.waitClose())
+        #expect(server.h3Connections == 0)
+    }
+
+    @Test func versionNamesTheQUICLibraries() {
+        let version = String(cString: gab_version())
+        #expect(version.contains("ngtcp2/"))
+        #expect(version.contains("nghttp3/"))
+    }
+
+    @Test func swiftConfigurationChoosesHTTP3() async throws {
+        let ca = self.ca
+        let api = Gabriel { $0.caFile = ca; $0.httpVersion = .http3 }
+        let r = try await api.data(for: Gabriel.Request(url: URL(string: server.url("/get"))!))
+        #expect(r.httpVersion == 30)
+        #expect(String(decoding: r.body, as: UTF8.self) == "GET /get")
+    }
+
+    @Test(.enabled(if: liveTestsEnabled, "set GABRIEL_OFFLINE=1 to skip"))
+    func realSiteNegotiatesHTTP3() {
+        let r = Client(httpVersion: GAB_HTTP_3).fetch("https://cloudflare.com/cdn-cgi/trace", timeout: 20)
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.status == 200)
+        #expect(r.httpVersion == 30, "a network that blocks UDP gives 20")
+        #expect(r.text.contains("http=http/3"))
+    }
+}

@@ -34,7 +34,8 @@ Request data is copied when a request starts, so it may live on the stack.
 TLS certificates are verified against the system trust store unless
 `gab_config.ca_file` names a PEM bundle; `pinned_public_key` adds pinning.
 HTTPS uses HTTP/2 when the server offers it; set `gab_config.http_version` to
-`GAB_HTTP_1_1` to always use HTTP/1.1.
+`GAB_HTTP_1_1` to always use HTTP/1.1, or to `GAB_HTTP_3` to try HTTP/3 (QUIC)
+first with HTTP/2 as the fallback.
 
 WebSockets are transfers on the same thread. `gab_ws_open` takes a request
 and `gab_ws_callbacks`; `gab_ws_send` queues a message from any thread, and

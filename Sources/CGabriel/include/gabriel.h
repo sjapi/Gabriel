@@ -9,6 +9,7 @@
  *     on_response (once, at most)  ->  on_data (zero or more)  ->  on_complete (exactly once)
  *
  * WebSockets (gab_ws_open) run on the same thread; see the WebSockets section.
+ * HTTP/3 (QUIC) is used only when asked for with GAB_HTTP_3.
  *
  * Do not call gab_client_destroy from inside a callback.
  *
@@ -65,6 +66,9 @@ typedef struct gab_header {
 typedef enum gab_http_version {
     GAB_HTTP_AUTOMATIC = 0,         /**< HTTP/2 over TLS when the server offers it (ALPN), else HTTP/1.1; http:// uses HTTP/1.1 */
     GAB_HTTP_1_1 = 1,               /**< always HTTP/1.1, also over TLS */
+    GAB_HTTP_3 = 2,                 /**< HTTP/3 over QUIC (UDP) for https://, raced against GAB_HTTP_AUTOMATIC
+                                         over TCP: TCP starts when QUIC fails or has no answer within 100 ms,
+                                         and the first to connect wins; http:// uses HTTP/1.1 */
 } gab_http_version;
 
 /** Client settings. Start from gab_config_default(). */
@@ -73,7 +77,7 @@ typedef struct gab_config {
     const char *ca_file;             /**< PEM bundle replacing the system trust store, or NULL */
     const char *pinned_public_key;   /**< "sha256//<base64>[;sha256//...]" or NULL */
     double connect_timeout;          /**< seconds; 0: 15 */
-    uint32_t max_connections_per_host; /**< 0: 6; HTTP/2 sends parallel requests over one connection; WebSockets do not count */
+    uint32_t max_connections_per_host; /**< 0: 6; HTTP/2 and HTTP/3 send parallel requests over one connection; WebSockets do not count */
     gab_http_version http_version;   /**< 0: GAB_HTTP_AUTOMATIC */
     double ws_ping_interval;         /**< seconds between WebSocket PINGs; a socket fails with GAB_ERR_TIMEOUT
                                           when no PONG arrives before the next one is due. 0: no PINGs */
@@ -120,8 +124,8 @@ typedef struct gab_response {
 /** Timing and sizes of a transfer. Times are seconds since the start. */
 typedef struct gab_metrics {
     double name_lookup;              /**< DNS resolution done */
-    double connect;                  /**< TCP connection established */
-    double tls_handshake;            /**< TLS handshake done; 0 for plain HTTP */
+    double connect;                  /**< TCP connection established (HTTP/3: QUIC handshake done) */
+    double tls_handshake;            /**< TLS handshake done (part of the QUIC handshake for HTTP/3); 0 for plain HTTP */
     double first_byte;               /**< first response byte received */
     double total;                    /**< whole transfer finished */
     uint64_t bytes_sent;             /**< request body bytes */
@@ -214,7 +218,7 @@ bool gab_ws_close(gab_client *client, gab_task ws, int code, const char *reason)
 /** Short name of an error, such as "timeout". */
 const char *gab_error_name(gab_error error);
 
-/** "Gabriel/0.1.0 libcurl/x.y.z OpenSSL/x.y.z ..." */
+/** "Gabriel/0.1.0 libcurl/x.y.z OpenSSL/x.y.z ... nghttp2/x.y.z ngtcp2/x.y.z nghttp3/x.y.z" */
 const char *gab_version(void);
 
 #ifdef __cplusplus

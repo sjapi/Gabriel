@@ -19,11 +19,20 @@ final class TestServer {
         }
     }
 
+    /// HTTPS with HTTP/2 over TCP and HTTP/3 over QUIC on the same port number;
+    /// with `blackhole` the UDP port drops every packet, like a network that blocks QUIC.
+    init(http3 blackhole: Bool) {
+        raw = ts_server_start_http3(Resources.path("server.pem"), Resources.path("server-key.pem"), blackhole)
+        scheme = "https"
+    }
+
     deinit { ts_server_stop(raw) }
 
     var port: UInt16 { ts_server_port(raw) }
     var connections: UInt32 { ts_server_connections(raw) }
     var resumedSessions: UInt32 { ts_server_resumed_sessions(raw) }
+    /// QUIC connections accepted.
+    var h3Connections: UInt32 { ts_server_h3_connections(raw) }
     /// Requests seen with this key by the counting routes (/flaky, /h2/refuse, ...).
     func hits(_ key: Int32) -> UInt32 { ts_server_hits(raw, key) }
 
