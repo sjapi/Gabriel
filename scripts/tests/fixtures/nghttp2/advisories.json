@@ -1,0 +1,102 @@
+[
+ {
+  "cve_id": "CVE-2026-27135",
+  "ghsa_id": "GHSA-6933-cjhr-5qg6",
+  "html_url": "https://github.com/nghttp2/nghttp2/security/advisories/GHSA-6933-cjhr-5qg6",
+  "severity": "high",
+  "state": "published",
+  "summary": "Denial of service: Assertion failure due to the missing state validation",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": ""
+    },
+    "patched_versions": "1.68.1",
+    "vulnerable_functions": [],
+    "vulnerable_version_range": "<= 1.68.0"
+   }
+  ],
+  "withdrawn_at": null
+ },
+ {
+  "cve_id": "CVE-2024-28182",
+  "ghsa_id": "GHSA-x6x3-gv8h-m57q",
+  "html_url": "https://github.com/nghttp2/nghttp2/security/advisories/GHSA-x6x3-gv8h-m57q",
+  "severity": "medium",
+  "state": "published",
+  "summary": "Reading unbounded number of HTTP/2 CONTINUATION frames to cause excessive CPU usage",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": ""
+    },
+    "patched_versions": "1.61.0",
+    "vulnerable_functions": [],
+    "vulnerable_version_range": "< 1.61.0"
+   }
+  ],
+  "withdrawn_at": null
+ },
+ {
+  "cve_id": "CVE-2023-35945",
+  "ghsa_id": "GHSA-6pcr-v3hg-752p",
+  "html_url": "https://github.com/nghttp2/nghttp2/security/advisories/GHSA-6pcr-v3hg-752p",
+  "severity": "high",
+  "state": "published",
+  "summary": "HTTP/2 memory leak",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": ""
+    },
+    "patched_versions": "1.55.1",
+    "vulnerable_functions": [],
+    "vulnerable_version_range": "< 1.55.0"
+   }
+  ],
+  "withdrawn_at": null
+ },
+ {
+  "cve_id": "CVE-2023-44487",
+  "ghsa_id": "GHSA-vx74-f528-fxqg",
+  "html_url": "https://github.com/nghttp2/nghttp2/security/advisories/GHSA-vx74-f528-fxqg",
+  "severity": "high",
+  "state": "published",
+  "summary": "HTTP/2 Rapid Reset",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": ""
+    },
+    "patched_versions": "1.57.0",
+    "vulnerable_functions": [],
+    "vulnerable_version_range": "< 1.57.0"
+   }
+  ],
+  "withdrawn_at": null
+ },
+ {
+  "cve_id": "CVE-2020-11080",
+  "ghsa_id": "GHSA-q5wr-xfw9-q7xr",
+  "html_url": "https://github.com/nghttp2/nghttp2/security/advisories/GHSA-q5wr-xfw9-q7xr",
+  "severity": "low",
+  "state": "published",
+  "summary": "Denial of service: Overly large SETTINGS frames",
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": ""
+    },
+    "patched_versions": "1.41.0",
+    "vulnerable_functions": [],
+    "vulnerable_version_range": "< 1.41.0"
+   }
+  ],
+  "withdrawn_at": null
+ }
+]

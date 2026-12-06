@@ -1,0 +1,105 @@
+name: CVE check
+
+# Checks curl, OpenSSL and nghttp2 as pinned in deps.lock for known CVEs
+# (scripts/check-cves.py: OSV plus each project's own advisories). A finding
+# fails the run; the daily and manual runs also open or update one issue per
+# CVE. Pull requests only report.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only report, do not open or update issues
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - deps.lock
+      - scripts/check-cves.py
+      - scripts/tests/**
+      - .github/workflows/cve.yml
+
+permissions: {}
+
+concurrency:
+  group: cve-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Unit tests on recorded fixtures, then a live run on old pins that must be
+  # flagged. This job has no issues permission, so it cannot file anything.
+  self-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s scripts/tests -v
+      - name: Known-vulnerable pins are flagged (live sources)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          python3 -B scripts/check-cves.py --lock scripts/tests/fixtures/deps-old.lock > old.txt
+          code=$?
+          set -e
+          cat old.txt
+          echo "exit status $code (1 expected: CVEs found)"
+          test "$code" -eq 1
+          grep -E '^curl +8\.11\.0 +CVE-2025-10148 .* 8\.16\.0 ' old.txt
+          grep -E '^openssl +3\.0\.0 +CVE-2023-0286 ' old.txt
+          grep -E '^nghttp2 +1\.50\.0 +CVE-2024-28182 ' old.txt
+
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: check
+        name: Check deps.lock
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          python3 -B scripts/check-cves.py --issues "$RUNNER_TEMP/issues.json" | tee "$RUNNER_TEMP/report.txt"
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat "$RUNNER_TEMP/report.txt" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # One issue per CVE, found by its exact title ("CVE-2025-10148 in curl 8.11.0"):
+      # created if missing, its body refreshed if open, left alone if closed.
+      # At most 20 new issues per run, in case of a flood.
+      - name: Open or update issues
+        if: >-
+          failure() && steps.check.outcome == 'failure' &&
+          (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          issues="$RUNNER_TEMP/issues.json"
+          test -s "$issues" || { echo "no findings to file (the check failed for another reason)"; exit 0; }
+          gh issue list --state all --limit 1000 --json number,title,state > "$RUNNER_TEMP/existing.json"
+          created=0
+          for i in $(seq 0 $(( $(jq length "$issues") - 1 ))); do
+            title=$(jq -r ".[$i].title" "$issues")
+            jq -r ".[$i].body" "$issues" > "$RUNNER_TEMP/body.md"
+            match=$(jq -c --arg t "$title" 'map(select(.title == $t)) | first // empty' "$RUNNER_TEMP/existing.json")
+            if [ -z "$match" ]; then
+              if [ "$created" -ge 20 ]; then echo "skipped (limit of 20 new issues): $title"; continue; fi
+              gh issue create --title "$title" --body-file "$RUNNER_TEMP/body.md"
+              created=$((created + 1))
+            elif [ "$(jq -r .state <<<"$match")" = OPEN ]; then
+              gh issue edit "$(jq -r .number <<<"$match")" --body-file "$RUNNER_TEMP/body.md"
+            else
+              echo "closed, left alone: $title (#$(jq -r .number <<<"$match"))"
+            fi
+          done

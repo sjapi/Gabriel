@@ -3,6 +3,7 @@
 ![Gabriel](.github/social-preview.jpg)
 
 [![CI](https://github.com/sjapi/Gabriel/actions/workflows/ci.yml/badge.svg)](https://github.com/sjapi/Gabriel/actions/workflows/ci.yml)
+[![CVE check](https://github.com/sjapi/Gabriel/actions/workflows/cve.yml/badge.svg)](https://github.com/sjapi/Gabriel/actions/workflows/cve.yml)
 
 **Networking for iOS and macOS.** Named after the archangel who carried messages.
 
@@ -104,6 +105,9 @@ swift test                 # host tests (set GABRIEL_OFFLINE=1 to skip the live 
 xcodebuild test -scheme Gabriel-Package -destination 'platform=iOS Simulator,name=iPhone 17'
 git add Vendor deps.lock && git commit
 ```
+
+A daily CVE check (`scripts/check-cves.py`) looks up the pinned versions in OSV and
+the projects' own advisories and opens an issue for each finding: see [SECURITY.md](SECURITY.md).
 
 ## Usage
 

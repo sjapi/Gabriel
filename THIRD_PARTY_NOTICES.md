@@ -4,6 +4,8 @@ Gabriel links these libraries statically, from the sources pinned in
 [`deps.lock`](deps.lock). Each release zip of an xcframework carries the
 license of its library as `<Name>.xcframework/LICENSE`. Apps that ship
 Gabriel should include these notices (for example on an acknowledgements screen).
+A daily [CVE check](.github/workflows/cve.yml) watches these pinned versions
+for known vulnerabilities; see [SECURITY.md](SECURITY.md).
 
 | Library | Version | License | Vendored file |
 |---|---|---|---|
