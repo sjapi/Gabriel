@@ -29,10 +29,10 @@ final class SocketRecorder: @unchecked Sendable {
     /// Waits until `count` messages arrived in total.
     func waitMessages(_ count: Int, _ seconds: Double = 10) -> Bool {
         let deadline = DispatchTime.now() + seconds
-        while lock.withLock({ messages.count }) < count {
+        while lock.withLock({ messages.count < count && closes == 0 }) {
             if arrived.wait(timeout: deadline) == .timedOut { return false }
         }
-        return true
+        return lock.withLock { messages.count >= count }
     }
 
     var callbacks: gab_ws_callbacks {
@@ -362,6 +362,17 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
         #expect(server.pings >= 3, "PINGs reach the server")
         client.send(socket, "still here")
         #expect(socket.waitMessages(1))
+    }
+
+    @Test func pingsGoBetweenFragmentsOfALargeMessage() {
+        let client = Client(pingInterval: 1)
+        let socket = client.openSocket(server.wsURL("/ws?slow"))
+        let big = pattern(4 << 20)
+        #expect(client.send(socket, big))
+        #expect(socket.waitMessages(1, 20))
+        #expect(!socket.isClosed, "\(socket.error.map { String(cString: gab_error_name($0)) } ?? "") \(socket.reason)")
+        #expect(socket.messages.first?.data == big)
+        #expect(server.pings >= 2)
     }
 
     @Test func missingPongFailsWithTimeout() {

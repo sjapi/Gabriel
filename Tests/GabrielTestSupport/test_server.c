@@ -49,6 +49,7 @@ typedef struct conn {
     SSL *ssl;
     char *buf;
     size_t len, cap;
+    bool slow;                     /* fill reads at most 64 KiB per 50 ms (/ws?slow) */
     bool capture;                  /* HTTP/2: conn_write collects the HTTP/1.1 response in out */
     char *out;
     size_t out_len, out_cap;
@@ -101,8 +102,11 @@ static bool fill(conn *c) {
         c->cap = c->cap ? c->cap * 2 : 16384;
         c->buf = realloc(c->buf, c->cap);
     }
-    long r = conn_read(c, c->buf + c->len, c->cap - c->len);
+    size_t room = c->cap - c->len;
+    if (c->slow && room > 65536) room = 65536;
+    long r = conn_read(c, c->buf + c->len, room);
     if (r <= 0) return false;
+    if (c->slow) usleep(50000);
     c->len += (size_t)r;
     return true;
 }
@@ -359,6 +363,7 @@ static void ws_loop(conn *c, const char *path, const char *headers);
  *   close=<n>  start the close handshake with code n and reason "bye"
  *   silent     never answer PINGs
  *   drop       close the connection right after the handshake, without a CLOSE frame
+ *   slow       read about 1.3 MB/s (64 KiB per 50 ms)
  *   noread     stop reading after the handshake (keeps the connection for up to 30 s)
  *   deaf       record a CLOSE frame but neither answer it nor close the connection
  *   auth=<t>   answer 401 unless the handshake has "Authorization: Bearer <t>" (t ends at '&')
@@ -403,6 +408,11 @@ static void ws_loop(conn *c, const char *path, const char *headers) {
     if (strstr(query, "noread")) {
         sleep_ms(c->server, 30000);
         return;
+    }
+    c->slow = strstr(query, "slow") != NULL;
+    if (c->slow) { /* a slow reader's window stays small */
+        int size = 64 << 10;
+        setsockopt(c->fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
     }
     bool silent = strstr(query, "silent") != NULL, deaf = strstr(query, "deaf") != NULL;
     int close_code = 0;

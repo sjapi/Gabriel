@@ -25,6 +25,8 @@
 #define GAB_VERSION "0.1.0"
 #define WS_MAX_MESSAGE (16u << 20)    /* larger messages close the socket with 1009 */
 #define WS_CLOSE_TIMEOUT 2.0          /* seconds to wait for the server's CLOSE */
+#define WS_FRAGMENT (64u << 10)       /* messages are sent in frames of this size, so that
+                                         PING, PONG and CLOSE can go between them */
 
 /* One WebSocket frame waiting to be sent. */
 typedef struct ws_frame {
@@ -48,14 +50,17 @@ typedef struct ws_socket {
 
     /* network thread only */
     ws_frame *urgent, *urgent_tail; /* PONG, PING and replies, sent at the next frame boundary */
-    ws_frame *current;              /* frame being handed to curl */
-    size_t offset;                  /* bytes of current handed to curl */
+    ws_frame *sending_control;      /* control frame being handed to curl */
+    size_t control_offset;          /* bytes of it handed */
+    ws_frame *sending_message;      /* message being handed to curl, fragment by fragment */
+    size_t message_offset;          /* bytes of it handed */
+    size_t fragment_left;           /* bytes of the current fragment still to hand */
     bool paused;                    /* the read callback paused the upload */
     bool open;                      /* the 101 arrived */
     bool close_sent;                /* our CLOSE frame was started */
     bool close_received;            /* the server's CLOSE arrived */
     bool done;                      /* finish at the next loop iteration */
-    bool awaiting_pong;
+    bool ping_queued;               /* a PING waits in urgent */
     int peer_code, sent_code;
     char peer_reason[124];
     gab_error failure;              /* GAB_ERR_PROTOCOL for a message too big */
@@ -64,7 +69,7 @@ typedef struct ws_socket {
     unsigned char control[125];     /* payload of the control frame being received */
     size_t control_length;
     double ping_interval;           /* 0: no PINGs */
-    double handshake_deadline, next_ping; /* monotonic seconds; 0: none */
+    double handshake_deadline, next_ping, pong_deadline; /* monotonic seconds; 0: none */
     gab_client *client;
 } ws_socket;
 
@@ -275,7 +280,8 @@ static void transfer_free(transfer *t) {
     if (t->ws) {
         frames_free(t->ws->out);
         frames_free(t->ws->urgent);
-        free(t->ws->current);
+        free(t->ws->sending_control);
+        free(t->ws->sending_message);
         free(t->ws->message);
         free(t->ws);
     }
@@ -435,7 +441,7 @@ static void ws_peer_close(ws_socket *w) {
         w->peer_reason[rl] = 0;
     }
     if (w->close_sent) {
-        if (!w->current) w->done = true; /* the answer to our CLOSE */
+        if (!w->sending_control) w->done = true; /* the answer to our CLOSE */
         return;
     }
     /* echo the code; curl does not answer a CLOSE itself */
@@ -462,7 +468,7 @@ static size_t ws_on_write(char *data, size_t size, size_t count, void *user) {
             if (!w->close_sent && !w->close_received)
                 frame_push(&w->urgent, &w->urgent_tail, frame_make(CURLWS_PONG, w->control, w->control_length));
         } else if (meta->flags & CURLWS_PONG) {
-            w->awaiting_pong = false;
+            w->pong_deadline = 0;
         } else {
             ws_peer_close(w);
         }
@@ -500,44 +506,93 @@ static size_t ws_on_write(char *data, size_t size, size_t count, void *user) {
     return len;
 }
 
-/* Hands the queued frames to curl, one frame at a time; pauses when there are none. */
+/* Starts a control frame (PING, PONG, CLOSE) taken from a queue. */
+static bool ws_start_control(transfer *t, ws_frame *f) {
+    ws_socket *w = t->ws;
+    if (curl_ws_start_frame(t->easy, f->flags, (curl_off_t)f->length) != CURLE_OK) {
+        free(f);
+        return false;
+    }
+    if (f->flags & CURLWS_CLOSE) {
+        w->close_sent = true;
+        w->sent_code = f->length >= 2 ? (f->data[0] << 8 | f->data[1]) : 1005;
+    }
+    if (f->flags & CURLWS_PING) { /* the PONG is due one interval after the PING leaves */
+        w->ping_queued = false;
+        w->pong_deadline = now_seconds() + w->ping_interval;
+    }
+    w->sending_control = f;
+    w->control_offset = 0;
+    return true;
+}
+
+/* Hands the queued frames to curl: messages in fragments of WS_FRAGMENT, control
+ * frames between fragments. Pauses the upload when there is nothing to send. */
 static size_t ws_on_read(char *buf, size_t size, size_t count, void *user) {
     transfer *t = user;
     ws_socket *w = t->ws;
     size_t room = size * count;
-    if (!w->current) {
-        if (w->close_sent) return 0; /* nothing follows a CLOSE: end the upload */
+    if (!w->sending_control && !w->fragment_left) { /* at a frame boundary */
         ws_frame *f = frame_pop(&w->urgent, &w->urgent_tail);
-        if (!f) {
-            pthread_mutex_lock(&w->client->lock);
-            f = frame_pop(&w->out, &w->out_tail);
-            pthread_mutex_unlock(&w->client->lock);
+        if (f) {
+            if (!ws_start_control(t, f)) goto fail;
+        } else {
+            if (w->close_sent) return 0; /* nothing follows a CLOSE: end the upload */
+            if (!w->sending_message) {
+                pthread_mutex_lock(&w->client->lock);
+                f = frame_pop(&w->out, &w->out_tail);
+                pthread_mutex_unlock(&w->client->lock);
+                if (!f) {
+                    w->paused = true;
+                    return CURL_READFUNC_PAUSE;
+                }
+                if (f->flags & CURLWS_CLOSE) {
+                    if (!ws_start_control(t, f)) goto fail;
+                } else {
+                    w->sending_message = f;
+                    w->message_offset = 0;
+                }
+            }
+            ws_frame *m = w->sending_message;
+            if (m) {
+                size_t n = m->length - w->message_offset;
+                if (n > WS_FRAGMENT) n = WS_FRAGMENT;
+                bool last = w->message_offset + n == m->length;
+                if (curl_ws_start_frame(t->easy, m->flags | (last ? 0 : CURLWS_CONT), (curl_off_t)n) != CURLE_OK) goto fail;
+                w->fragment_left = n;
+                if (!n) { /* an empty message is one empty frame */
+                    free(m);
+                    w->sending_message = NULL;
+                    return 0;
+                }
+            }
         }
-        if (!f) {
-            w->paused = true;
-            return CURL_READFUNC_PAUSE;
-        }
-        if (curl_ws_start_frame(t->easy, f->flags, (curl_off_t)f->length) != CURLE_OK) {
-            free(f);
-            w->failure = GAB_ERR_SEND;
-            return CURL_READFUNC_ABORT;
-        }
-        if (f->flags & CURLWS_CLOSE) {
-            w->close_sent = true;
-            w->sent_code = f->length >= 2 ? (f->data[0] << 8 | f->data[1]) : 1005;
-        }
-        w->current = f;
-        w->offset = 0;
     }
-    size_t n = w->current->length - w->offset;
-    if (n > room) n = room;
-    if (n) memcpy(buf, w->current->data + w->offset, n);
-    w->offset += n;
-    if (w->offset == w->current->length) {
-        free(w->current);
-        w->current = NULL;
+    if (w->sending_control) {
+        ws_frame *f = w->sending_control;
+        size_t n = f->length - w->control_offset;
+        if (n > room) n = room;
+        if (n) memcpy(buf, f->data + w->control_offset, n);
+        w->control_offset += n;
+        if (w->control_offset == f->length) {
+            free(f);
+            w->sending_control = NULL;
+        }
+        return n;
+    }
+    ws_frame *m = w->sending_message;
+    size_t n = w->fragment_left < room ? w->fragment_left : room;
+    memcpy(buf, m->data + w->message_offset, n);
+    w->message_offset += n;
+    w->fragment_left -= n;
+    if (!w->fragment_left && w->message_offset == m->length) {
+        free(m);
+        w->sending_message = NULL;
     }
     return n;
+fail:
+    w->failure = GAB_ERR_SEND;
+    return CURL_READFUNC_ABORT;
 }
 
 static void configure(gab_client *c, transfer *t) {
@@ -712,18 +767,20 @@ static int ws_service(gab_client *c) {
             finish(c, t, GAB_ERR_TIMEOUT, "WebSocket handshake timed out");
             continue;
         }
-        if (w->next_ping && now >= w->next_ping && !w->close_sent && !w->close_received) {
-            if (w->awaiting_pong) {
-                char message[64];
-                snprintf(message, sizeof message, "no PONG within %g s", w->ping_interval);
-                finish(c, t, GAB_ERR_TIMEOUT, message);
-                continue;
+        if (w->pong_deadline && now >= w->pong_deadline && !w->close_sent && !w->close_received) {
+            char message[64];
+            snprintf(message, sizeof message, "no PONG within %g s", w->ping_interval);
+            finish(c, t, GAB_ERR_TIMEOUT, message);
+            continue;
+        }
+        if (w->next_ping && now >= w->next_ping) {
+            if (!w->ping_queued && !w->pong_deadline && !w->close_sent && !w->close_received) {
+                frame_push(&w->urgent, &w->urgent_tail, frame_make(CURLWS_PING, NULL, 0));
+                w->ping_queued = true;
             }
-            frame_push(&w->urgent, &w->urgent_tail, frame_make(CURLWS_PING, NULL, 0));
-            w->awaiting_pong = true;
             w->next_ping = now + w->ping_interval;
         }
-        if (w->paused && (w->urgent || w->current || queued)) {
+        if (w->paused && (w->urgent || w->sending_control || w->sending_message || queued)) {
             w->paused = false;
             curl_easy_pause(t->easy, CURLPAUSE_CONT);
             resumed = true;
@@ -731,6 +788,7 @@ static int ws_service(gab_client *c) {
         if (close_deadline && close_deadline < next) next = close_deadline;
         if (w->handshake_deadline && w->handshake_deadline < next) next = w->handshake_deadline;
         if (w->next_ping && w->next_ping < next) next = w->next_ping;
+        if (w->pong_deadline && w->pong_deadline < next) next = w->pong_deadline;
     }
     if (resumed) return 0;
     double ms = (next - now) * 1000 + 1;
