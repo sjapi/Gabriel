@@ -48,7 +48,7 @@ enum Resources {
 final class Client {
     let raw: OpaquePointer
     /// Callback contexts are unretained, so the client keeps them alive until it is destroyed.
-    private var started: [Recorder] = []
+    private var started: [AnyObject] = []
     private let startedLock = NSLock()
 
     init(_ configure: (inout gab_config) -> Void = { _ in }) {
@@ -59,9 +59,10 @@ final class Client {
 
     /// Variant that keeps C strings alive while the config is used.
     convenience init(caFile: String? = nil, pin: String? = nil, connectTimeout: Double = 0, userAgent: String? = nil,
-                     httpVersion: gab_http_version = GAB_HTTP_AUTOMATIC) {
+                     httpVersion: gab_http_version = GAB_HTTP_AUTOMATIC, pingInterval: Double = 0) {
         self.init { config in
             config.http_version = httpVersion
+            config.ws_ping_interval = pingInterval
             config.connect_timeout = connectTimeout
             config.ca_file = caFile.map { UnsafePointer(strdup($0)) }
             config.pinned_public_key = pin.map { UnsafePointer(strdup($0)) }
@@ -103,6 +104,9 @@ final class Client {
         recorder.task = start()
         return recorder
     }
+
+    /// Keeps a callback context alive until the client is destroyed.
+    func retain(_ object: AnyObject) { startedLock.withLock { started.append(object) } }
 
     /// Runs a request to completion.
     func fetch(_ url: String, method: String = "GET", headers: [(String, String)] = [], body: Data? = nil,

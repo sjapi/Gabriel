@@ -7,6 +7,8 @@
 #include <netinet/in.h>
 #include <nghttp2/nghttp2.h>
 #include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/sha.h>
 #include <openssl/ssl.h>
 #include <poll.h>
 #include <pthread.h>
@@ -31,6 +33,9 @@ struct ts_server {
     atomic_uint accepted;
     atomic_uint resumed;
     atomic_uint hits[64];          /* per key, for /flaky and /retry-after */
+    atomic_uint ws_pongs;          /* PONG frames received by /ws */
+    atomic_int ws_close_code;      /* status code of the last CLOSE frame /ws received */
+    atomic_int ws_open;            /* /ws connections currently open */
     pthread_mutex_t lock;
     pthread_cond_t idle;
     int fds[MAX_CONNS];
@@ -278,7 +283,154 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
         return false;
     }
     if (!strcmp(path, "/empty")) return false; /* closes without a response */
+    if (!strncmp(path, "/ws-reject", 10))
+        return respond(c, 401, "WWW-Authenticate: Bearer\r\n", "no socket for you", 17, head, false);
     return respond_text(c, 404, "not found", head);
+}
+
+/* ---- WebSocket (RFC 6455) ------------------------------------------------- */
+
+/* Sends one unmasked frame. */
+static bool ws_send(conn *c, int opcode, bool fin, const void *payload, size_t len) {
+    unsigned char h[10];
+    size_t n = 2;
+    h[0] = (unsigned char)((fin ? 0x80 : 0) | opcode);
+    if (len < 126) {
+        h[1] = (unsigned char)len;
+    } else if (len <= 0xffff) {
+        h[1] = 126;
+        h[2] = (unsigned char)(len >> 8);
+        h[3] = (unsigned char)len;
+        n = 4;
+    } else {
+        h[1] = 127;
+        for (int i = 0; i < 8; i++) h[2 + i] = (unsigned char)((uint64_t)len >> (56 - 8 * i));
+        n = 10;
+    }
+    return conn_write(c, h, n) && (!len || conn_write(c, payload, len));
+}
+
+static bool ws_send_close(conn *c, int code, const char *reason) {
+    unsigned char p[125] = {(unsigned char)(code >> 8), (unsigned char)code};
+    size_t rl = strlen(reason);
+    if (rl > 123) rl = 123;
+    memcpy(p + 2, reason, rl);
+    return ws_send(c, 0x8, true, p, rl + 2);
+}
+
+/* Reads one masked client frame; the payload stays valid until the next call. */
+static bool ws_read(conn *c, int *opcode, bool *fin, unsigned char **payload, size_t *len, size_t *consumed) {
+    if (*consumed) consume(c, *consumed);
+    *consumed = 0;
+    while (c->len < 2) if (!fill(c)) return false;
+    unsigned char *b = (unsigned char *)c->buf;
+    size_t need = 2;
+    uint64_t n = b[1] & 0x7f;
+    if (n == 126) need += 2;
+    else if (n == 127) need += 8;
+    need += 4; /* mask */
+    while (c->len < need) if (!fill(c)) return false;
+    b = (unsigned char *)c->buf;
+    if (n == 126) n = (uint64_t)b[2] << 8 | b[3];
+    else if (n == 127) {
+        n = 0;
+        for (int i = 0; i < 8; i++) n = n << 8 | b[2 + i];
+    }
+    if (n > 64u << 20) return false;
+    while (c->len < need + n) if (!fill(c)) return false;
+    b = (unsigned char *)c->buf;
+    *opcode = b[0] & 0x0f;
+    *fin = (b[0] & 0x80) != 0;
+    unsigned char *mask = b + need - 4;
+    *payload = b + need;
+    for (uint64_t i = 0; i < n; i++) (*payload)[i] ^= mask[i % 4];
+    *len = (size_t)n;
+    *consumed = need + (size_t)n;
+    return true;
+}
+
+static void ws_loop(conn *c, const char *path, const char *headers);
+
+/* /ws: echoes every message back as one frame and answers PINGs. Options in the query:
+ *   ping       send a PING "hello" first (PONGs are counted, ts_server_ws_pongs)
+ *   headers    send the handshake request header lines as the first text message
+ *   fragments  send "Hello, fragmented world" as three frames with a PING between them
+ *   close=<n>  start the close handshake with code n and reason "bye"
+ *   silent     never answer PINGs
+ *   drop       close the connection right after the handshake, without a CLOSE frame
+ *   deaf       record a CLOSE frame but neither answer it nor close the connection
+ * The status code of the client's CLOSE frame is recorded (ts_server_ws_close_code). */
+static void ws_serve(conn *c, const char *path, const char *headers) {
+    size_t kl = 0;
+    const char *key = header_value(headers, "Sec-WebSocket-Key", &kl);
+    if (!key || kl > 64) {
+        respond_text(c, 400, "not a websocket handshake", false);
+        return;
+    }
+    char text[128];
+    snprintf(text, sizeof text, "%.*s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", (int)kl, key);
+    unsigned char digest[SHA_DIGEST_LENGTH];
+    SHA1((const unsigned char *)text, strlen(text), digest);
+    unsigned char accept[64];
+    EVP_EncodeBlock(accept, digest, SHA_DIGEST_LENGTH);
+    char reply[256];
+    int rn = snprintf(reply, sizeof reply,
+                      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      "Sec-WebSocket-Accept: %s\r\n\r\n", accept);
+    if (!conn_write(c, reply, (size_t)rn)) return;
+    atomic_fetch_add(&c->server->ws_open, 1);
+    ws_loop(c, path, headers);
+    atomic_fetch_sub(&c->server->ws_open, 1);
+}
+
+static void ws_loop(conn *c, const char *path, const char *headers) {
+    const char *query = strchr(path, '?');
+    query = query ? query + 1 : "";
+    if (strstr(query, "drop")) return;
+    bool silent = strstr(query, "silent") != NULL, deaf = strstr(query, "deaf") != NULL;
+    int close_code = 0;
+    const char *cl = strstr(query, "close=");
+    if (cl) close_code = atoi(cl + 6);
+    if (strstr(query, "ping") && !ws_send(c, 0x9, true, "hello", 5)) return;
+    if (strstr(query, "headers") && !ws_send(c, 0x1, true, headers, strlen(headers))) return;
+    if (strstr(query, "fragments")) {
+        if (!ws_send(c, 0x1, false, "Hello, ", 7) || !ws_send(c, 0x9, true, "mid", 3) ||
+            !ws_send(c, 0x0, false, "fragmented ", 11) || !ws_send(c, 0x0, true, "world", 5))
+            return;
+    }
+    bool close_sent = false;
+    if (close_code) {
+        if (!ws_send_close(c, close_code, "bye")) return;
+        close_sent = true;
+    }
+
+    char *msg = NULL;
+    size_t msg_len = 0, msg_cap = 0, consumed = 0;
+    int msg_opcode = 0;
+    int opcode;
+    bool fin;
+    unsigned char *payload;
+    size_t len;
+    while (ws_read(c, &opcode, &fin, &payload, &len, &consumed)) {
+        if (opcode == 0x1 || opcode == 0x2 || opcode == 0x0) {
+            if (opcode) {
+                msg_opcode = opcode;
+                msg_len = 0;
+            }
+            append(&msg, &msg_len, &msg_cap, payload, len);
+            if (fin && !ws_send(c, msg_opcode, true, msg ? msg : "", msg_len)) break;
+        } else if (opcode == 0x9) {
+            if (!silent && !ws_send(c, 0xA, true, payload, len)) break;
+        } else if (opcode == 0xA) {
+            atomic_fetch_add(&c->server->ws_pongs, 1);
+        } else if (opcode == 0x8) {
+            atomic_store(&c->server->ws_close_code, len >= 2 ? payload[0] << 8 | payload[1] : 1005);
+            if (deaf) continue;
+            if (!close_sent) ws_send(c, 0x8, true, payload, len >= 2 ? 2 : 0);
+            break;
+        }
+    }
+    free(msg);
 }
 
 /* Reads and serves requests until the peer closes or keep-alive ends. */
@@ -313,6 +465,12 @@ static void serve(conn *c) {
         /* keep only the header lines for /headers */
         char *blank = strstr(headers, "\r\n\r\n");
         if (blank) blank[2] = 0;
+        if (!strncmp(path, "/ws", 3) && strncmp(path, "/ws-reject", 10)) {
+            ws_serve(c, path, headers);
+            free(head);
+            free(body);
+            return;
+        }
         bool keep = handle(c, method, path, headers, body, body_len);
         free(head);
         free(body);
@@ -818,6 +976,9 @@ uint16_t ts_server_port(const ts_server *s) { return s->port; }
 
 uint32_t ts_server_connections(const ts_server *s) { return atomic_load(&((ts_server *)s)->accepted); }
 uint32_t ts_server_resumed_sessions(const ts_server *s) { return atomic_load(&((ts_server *)s)->resumed); }
+uint32_t ts_server_ws_pongs(const ts_server *s) { return atomic_load(&((ts_server *)s)->ws_pongs); }
+int ts_server_ws_open(const ts_server *s) { return atomic_load(&((ts_server *)s)->ws_open); }
+int ts_server_ws_close_code(const ts_server *s) { return atomic_load(&((ts_server *)s)->ws_close_code); }
 uint32_t ts_server_hits(const ts_server *s, int key) {
     return key >= 0 && key < 64 ? atomic_load(&((ts_server *)s)->hits[key]) : 0;
 }
