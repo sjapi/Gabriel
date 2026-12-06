@@ -359,6 +359,7 @@ static void ws_loop(conn *c, const char *path, const char *headers);
  *   close=<n>  start the close handshake with code n and reason "bye"
  *   silent     never answer PINGs
  *   drop       close the connection right after the handshake, without a CLOSE frame
+ *   noread     stop reading after the handshake (keeps the connection for up to 30 s)
  *   deaf       record a CLOSE frame but neither answer it nor close the connection
  *   auth=<t>   answer 401 unless the handshake has "Authorization: Bearer <t>" (t ends at '&')
  * The status code of the client's CLOSE frame is recorded (ts_server_ws_close_code), and
@@ -399,6 +400,10 @@ static void ws_loop(conn *c, const char *path, const char *headers) {
     const char *query = strchr(path, '?');
     query = query ? query + 1 : "";
     if (strstr(query, "drop")) return;
+    if (strstr(query, "noread")) {
+        sleep_ms(c->server, 30000);
+        return;
+    }
     bool silent = strstr(query, "silent") != NULL, deaf = strstr(query, "deaf") != NULL;
     int close_code = 0;
     const char *cl = strstr(query, "close=");

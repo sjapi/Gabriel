@@ -216,6 +216,21 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
         #expect(server.lastCloseCode == 1001)
     }
 
+    @Test func closeFinishesWithinTwoSecondsBehindDataTheServerDoesNotRead() {
+        let client = Client()
+        let socket = client.openSocket(server.wsURL("/ws?noread"))
+        #expect(socket.waitOpen())
+        #expect(client.send(socket, Data(count: 8 << 20)))
+        usleep(200_000)
+        let started = Date()
+        #expect(client.close(socket))
+        #expect(socket.waitClose(5))
+        let waited = Date().timeIntervalSince(started)
+        #expect(waited < 3, "\(waited)")
+        #expect(socket.error == GAB_OK)
+        #expect(socket.code == 1000)
+    }
+
     @Test func messagesQueuedBeforeCloseAreSentFirst() {
         let client = Client()
         let socket = client.openSocket(server.wsURL("/ws"))

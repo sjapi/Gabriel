@@ -43,6 +43,8 @@ typedef struct ws_socket {
     /* guarded by the client lock */
     ws_frame *out, *out_tail;       /* messages and our CLOSE, in the order queued */
     bool closing;                   /* a CLOSE is queued or sent: nothing more may be queued */
+    int close_code;                 /* code of that CLOSE, 0 for none */
+    double close_deadline;          /* when closing: finish at the latest then (monotonic seconds) */
 
     /* network thread only */
     ws_frame *urgent, *urgent_tail; /* PONG, PING and replies, sent at the next frame boundary */
@@ -62,7 +64,7 @@ typedef struct ws_socket {
     unsigned char control[125];     /* payload of the control frame being received */
     size_t control_length;
     double ping_interval;           /* 0: no PINGs */
-    double handshake_deadline, close_deadline, next_ping; /* monotonic seconds; 0: none */
+    double handshake_deadline, next_ping; /* monotonic seconds; 0: none */
     gab_client *client;
 } ws_socket;
 
@@ -398,10 +400,18 @@ static ws_frame *close_frame(int code, const char *reason) {
     return frame_make(CURLWS_CLOSE, payload, n);
 }
 
+/* Marks a socket as closing with code: nothing more may be queued, and it
+ * finishes WS_CLOSE_TIMEOUT from now at the latest. Call with the client lock held. */
+static void ws_mark_closing(ws_socket *w, int code) {
+    w->closing = true;
+    w->close_code = code ? code : 1005;
+    w->close_deadline = now_seconds() + WS_CLOSE_TIMEOUT;
+}
+
 /* Queues our CLOSE ahead of the messages not yet sent; nothing may be queued after it. */
 static void ws_close_now(ws_socket *w, int code, const char *reason) {
     pthread_mutex_lock(&w->client->lock);
-    w->closing = true;
+    if (!w->closing) ws_mark_closing(w, code);
     pthread_mutex_unlock(&w->client->lock);
     if (!w->close_sent) frame_push(&w->urgent, &w->urgent_tail, close_frame(code, reason));
 }
@@ -524,7 +534,6 @@ static size_t ws_on_read(char *buf, size_t size, size_t count, void *user) {
     if (n) memcpy(buf, w->current->data + w->offset, n);
     w->offset += n;
     if (w->offset == w->current->length) {
-        if (w->current->flags & CURLWS_CLOSE) w->close_deadline = now_seconds() + WS_CLOSE_TIMEOUT;
         free(w->current);
         w->current = NULL;
     }
@@ -642,6 +651,13 @@ static void finish(gab_client *c, transfer *t, gab_error error, const char *mess
     finish_with_code(c, t, error, 1006, message); /* 1006: a WebSocket closed abnormally */
 }
 
+static int ws_close_code(gab_client *c, ws_socket *w) {
+    pthread_mutex_lock(&c->lock);
+    int code = w->close_code;
+    pthread_mutex_unlock(&c->lock);
+    return code;
+}
+
 /* Completes a WebSocket whose transfer ended (result), whose close handshake is
  * done, or whose wait for the server's CLOSE ran out. */
 static void ws_complete(gab_client *c, transfer *t, CURLcode result) {
@@ -665,6 +681,8 @@ static void ws_complete(gab_client *c, transfer *t, CURLcode result) {
         finish_with_code(c, t, GAB_OK, w->peer_code, w->peer_reason);
     } else if (w->close_sent) { /* the server closed the connection, or did not answer in time */
         finish_with_code(c, t, GAB_OK, w->sent_code, "");
+    } else if (ws_close_code(c, w)) { /* our CLOSE never got out in time */
+        finish_with_code(c, t, GAB_OK, ws_close_code(c, w), "");
     } else if (result == CURLE_OK) {
         finish(c, t, GAB_ERR_RECEIVE, "connection closed without a close frame");
     } else {
@@ -672,13 +690,6 @@ static void ws_complete(gab_client *c, transfer *t, CURLcode result) {
     }
 }
 
-static bool ws_has_output(gab_client *c, ws_socket *w) {
-    if (w->urgent || w->current) return true;
-    pthread_mutex_lock(&c->lock);
-    bool queued = w->out != NULL;
-    pthread_mutex_unlock(&c->lock);
-    return queued;
-}
 
 /* Timers and resumed uploads of every WebSocket. Returns how long the network
  * thread may wait for activity, in milliseconds. */
@@ -689,7 +700,11 @@ static int ws_service(gab_client *c) {
         following = t->next;
         ws_socket *w = t->ws;
         if (!w) continue;
-        if (w->done || (w->close_deadline && now >= w->close_deadline)) {
+        pthread_mutex_lock(&c->lock);
+        bool queued = w->out != NULL;
+        double close_deadline = w->close_deadline;
+        pthread_mutex_unlock(&c->lock);
+        if (w->done || (close_deadline && now >= close_deadline)) {
             ws_complete(c, t, CURLE_OK);
             continue;
         }
@@ -708,12 +723,12 @@ static int ws_service(gab_client *c) {
             w->awaiting_pong = true;
             w->next_ping = now + w->ping_interval;
         }
-        if (w->paused && ws_has_output(c, w)) {
+        if (w->paused && (w->urgent || w->current || queued)) {
             w->paused = false;
             curl_easy_pause(t->easy, CURLPAUSE_CONT);
             resumed = true;
         }
-        if (w->close_deadline && w->close_deadline < next) next = w->close_deadline;
+        if (close_deadline && close_deadline < next) next = close_deadline;
         if (w->handshake_deadline && w->handshake_deadline < next) next = w->handshake_deadline;
         if (w->next_ping && w->next_ping < next) next = w->next_ping;
     }
@@ -960,7 +975,7 @@ static bool ws_enqueue(gab_client *c, gab_task id, ws_frame *f, bool closing) {
     bool ok = w && !w->closing && !c->stopping;
     if (ok) {
         frame_push(&w->out, &w->out_tail, f);
-        w->closing = closing;
+        if (closing) ws_mark_closing(w, f->length >= 2 ? (f->data[0] << 8 | f->data[1]) : 0);
     }
     pthread_mutex_unlock(&c->lock);
     if (ok) curl_multi_wakeup(c->multi);

@@ -24,7 +24,7 @@
  *   /retry-after/<key>/<s>  first request 429 with Retry-After: <s>, then 200
  *   /json              {"id":42,"full_name":"Anna","created_at":"2026-12-05T10:00:00Z"}
  *   /ws?...            WebSocket echo over HTTP/1.1; options (ping, headers, fragments,
- *                      close=<code>, silent, drop, deaf,
+ *                      close=<code>, silent, drop, noread, deaf,
  *                      auth=<token>) are described in test_server.c
  *   /ws-reject         401 instead of a WebSocket handshake
  *
