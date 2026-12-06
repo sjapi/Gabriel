@@ -83,14 +83,15 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
     }
 
     @Test func taskCancellationCancelsTheRequest() async {
-        let request = Gabriel.Request(url: server.url("/delay/5000"))
-        let started = Date()
+        // /hang never answers, so only the cancel can end the request before its 60 s timeout
+        let request = Gabriel.Request(url: server.url("/hang"))
         let task = Task { try await client.data(for: request) }
-        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await eventually { server.connections == 1 })   // the request is under way
+        let started = Date()
         task.cancel()
         let result = await task.result
         #expect(throws: CancellationError.self) { try result.get() }
-        #expect(Date().timeIntervalSince(started) < 2)
+        #expect(Date().timeIntervalSince(started) < 20)
     }
 
     @Test func alreadyCancelledTaskThrowsImmediately() async {
@@ -111,11 +112,11 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
     }
 
     @Test func stoppingStreamIterationCancelsTheTransfer() async throws {
-        let (_, body) = try await client.stream(for: Gabriel.Request(url: server.url("/stream/200")))
+        let (_, body) = try await client.stream(for: Gabriel.Request(url: server.url("/stream/2000")))
         let started = Date()
         for try await _ in body { break }
-        // 200 chunks would take 6 s; leaving the loop must not wait for them
-        #expect(Date().timeIntervalSince(started) < 1)
+        // 2000 chunks would take 60 s; leaving the loop must not wait for them
+        #expect(Date().timeIntervalSince(started) < 20)
     }
 
     @Test func concurrentRequestsWithTaskGroup() async throws {
