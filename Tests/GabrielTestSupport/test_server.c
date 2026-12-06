@@ -361,6 +361,7 @@ static void ws_loop(conn *c, const char *path, const char *headers);
  *   headers    send the handshake request header lines as the first text message
  *   fragments  send "Hello, fragmented world" as three frames with a PING between them
  *   close=<n>  start the close handshake with code n and reason "bye"
+ *   close1byte start the close handshake with a 1-byte payload (invalid)
  *   silent     never answer PINGs
  *   drop       close the connection right after the handshake, without a CLOSE frame
  *   slow       read about 1.3 MB/s (64 KiB per 50 ms)
@@ -432,6 +433,9 @@ static void ws_loop(conn *c, const char *path, const char *headers) {
     bool close_sent = false;
     if (close_code) {
         if (!ws_send_close(c, close_code, "bye")) return;
+        close_sent = true;
+    } else if (strstr(query, "close1byte")) {
+        if (!ws_send(c, 0x8, true, "\x03", 1)) return;
         close_sent = true;
     }
 

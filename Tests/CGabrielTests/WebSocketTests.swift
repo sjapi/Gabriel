@@ -262,6 +262,16 @@ func eventually(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
         #expect(socket.events == ["open", "close"])
     }
 
+    @Test(arguments: ["close=999", "close=1004", "close=1005", "close=1006", "close=1015", "close=2000", "close=5000", "close1byte"])
+    func invalidCloseFromTheServerIsAProtocolError(option: String) {
+        let client = Client()
+        let socket = client.openSocket(server.wsURL("/ws?\(option)"))
+        #expect(socket.waitClose())
+        #expect(socket.error == GAB_ERR_PROTOCOL)
+        #expect(socket.code == 1002)
+        #expect(eventually { server.lastCloseCode == 1002 }, "answered with 1002, never echoed")
+    }
+
     @Test func connectionLostWithoutCloseFrameIsAnError() {
         let client = Client()
         let socket = client.openSocket(server.wsURL("/ws?drop"))

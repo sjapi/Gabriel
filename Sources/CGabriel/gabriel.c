@@ -68,6 +68,7 @@ typedef struct ws_socket {
     char peer_reason[124];
     gab_error failure;              /* set when the socket must fail */
     const char *failure_detail;     /* static text for failure */
+    int failure_code;               /* close code reported with failure, 0: 1006 */
     char accept[32];                /* the Sec-WebSocket-Accept the server must send */
     unsigned char *message;         /* fragments of the message being received */
     size_t message_length, message_cap;
@@ -440,6 +441,14 @@ static ws_frame *close_frame(int code, const char *reason) {
     return frame_make(CURLWS_CLOSE, payload, n);
 }
 
+/* Close codes that may appear in a CLOSE frame (RFC 6455 7.4). */
+static bool close_code_valid(int code) {
+    return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
+}
+
+/* Fails the socket with a close code: sends a CLOSE with it unless one was sent. */
+static void ws_fail(ws_socket *w, gab_error error, int code, const char *detail);
+
 /* Marks a socket as closing with code: nothing more may be queued, and it
  * finishes WS_CLOSE_TIMEOUT from now at the latest. Call with the client lock held. */
 static void ws_mark_closing(ws_socket *w, int code) {
@@ -464,8 +473,26 @@ static void ws_opened(transfer *t) {
     deliver_response(t);
 }
 
+static void ws_fail(ws_socket *w, gab_error error, int code, const char *detail) {
+    if (w->failure) return;
+    w->failure = error;
+    w->failure_code = code;
+    w->failure_detail = detail;
+    free(w->message);
+    w->message = NULL;
+    w->message_length = w->message_cap = 0;
+    if (w->close_sent) w->done = true;
+    else ws_close_now(w, code, detail);
+}
+
 /* The server's CLOSE frame, complete in w->control. */
 static void ws_peer_close(ws_socket *w) {
+    int code = w->control_length >= 2 ? w->control[0] << 8 | w->control[1] : 0;
+    if (w->control_length == 1 || (w->control_length >= 2 && !close_code_valid(code))) {
+        w->close_received = true;
+        ws_fail(w, GAB_ERR_PROTOCOL, 1002, "invalid close frame from the server");
+        return;
+    }
     w->close_received = true;
     w->peer_code = 1005; /* no status code */
     if (w->control_length >= 2) {
@@ -511,11 +538,7 @@ static size_t ws_on_write(char *data, size_t size, size_t count, void *user) {
 
     if (w->close_received || w->failure) return len;
     if (w->message_length + len > WS_MAX_MESSAGE) {
-        w->failure = GAB_ERR_PROTOCOL;
-        free(w->message);
-        w->message = NULL;
-        w->message_length = w->message_cap = 0;
-        ws_close_now(w, 1009, "message too big");
+        ws_fail(w, GAB_ERR_PROTOCOL, 1009, "message larger than 16 MiB");
         return len;
     }
     if (w->message_length + len > w->message_cap) {
@@ -764,8 +787,8 @@ static void ws_complete(gab_client *c, transfer *t, CURLcode result) {
         } else {
             finish(c, t, result == CURLE_OK ? GAB_ERR_PROTOCOL : map_error(result), result == CURLE_OK ? "no response" : detail);
         }
-    } else if (w->failure == GAB_ERR_PROTOCOL) {
-        finish_with_code(c, t, GAB_ERR_PROTOCOL, 1009, "message larger than 16 MiB");
+    } else if (w->failure && w->failure_code) {
+        finish_with_code(c, t, w->failure, w->failure_code, w->failure_detail);
     } else if (w->failure) {
         finish(c, t, w->failure, detail);
     } else if (w->close_received) {
@@ -1098,7 +1121,6 @@ bool gab_ws_send(gab_client *c, gab_task ws, gab_ws_type type, const void *data,
 
 bool gab_ws_close(gab_client *c, gab_task ws, int code, const char *reason) {
     if (!code) code = 1000;
-    bool valid = (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
-    if (!c || !ws || !valid) return false;
+    if (!c || !ws || !close_code_valid(code)) return false;
     return ws_enqueue(c, ws, close_frame(code, reason), true);
 }
