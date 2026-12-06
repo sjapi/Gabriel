@@ -193,7 +193,9 @@ HTTP/2. Over TLS the server can also speak HTTP/2 (nghttp2, ALPN "h2").
 
 ## License
 
-MIT, see [LICENSE](LICENSE). curl, OpenSSL and nghttp2 keep their own licenses (Vendor/curl/COPYING, Vendor/openssl/LICENSE.txt, Vendor/nghttp2/COPYING).
+MIT, see [LICENSE](LICENSE). curl, OpenSSL and nghttp2 keep their own licenses: see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for their versions and full texts. Each
+release zip also carries its library's license as `<Name>.xcframework/LICENSE`.
 
 Banner: mosaic ceiling of the Mausoleum of Galla Placidia, Ravenna, 5th century;
 photo by Petar Milošević, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/),
