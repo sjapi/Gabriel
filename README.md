@@ -85,7 +85,7 @@ the minor version: see [CHANGELOG.md](CHANGELOG.md).
 ## Working on Gabriel
 
 ```sh
-git submodule update --init --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
+git submodule update --init --checkout --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
 brew install cmake
 scripts/build-deps.sh      # writes Artifacts/*.xcframework
 swift test

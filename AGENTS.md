@@ -24,7 +24,10 @@ The Swift module is `GabrielNet` (`import GabrielNet`); its main type is
 
 ## Setup, build, test
 
-1. `git submodule update --init --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2`
+1. `git submodule update --init --checkout --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2`
+   (again after `deps.lock` changes). `.gitmodules` sets `update = none` so
+   SwiftPM does not clone the sources (2 GB with OpenSSL's own submodules) for
+   package users; `--checkout` overrides it.
 2. `brew install cmake` then `scripts/build-deps.sh` (about 10 minutes; needed
    once, and after `deps.lock` or the script changes). It writes `Artifacts/`.
    Without it the package uses the release zips instead.

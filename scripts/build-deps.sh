@@ -17,7 +17,7 @@ JOBS=$(sysctl -n hw.ncpu)
 
 command -v cmake >/dev/null || { echo "cmake is required: brew install cmake" >&2; exit 1; }
 [ -f "$ROOT/Vendor/curl/CMakeLists.txt" ] && [ -f "$ROOT/Vendor/nghttp2/CMakeLists.txt" ] ||
-    git -C "$ROOT" submodule update --init --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
+    git -C "$ROOT" submodule update --init --checkout --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
 
 # slice         arch    openssl-target             sdk              min-version flag                       cmake system
 SLICES="
