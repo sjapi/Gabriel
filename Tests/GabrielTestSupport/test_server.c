@@ -19,6 +19,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -49,13 +50,23 @@ typedef struct conn {
     SSL *ssl;
     char *buf;
     size_t len, cap;
-    bool slow;                     /* fill reads at most 64 KiB per 50 ms (/ws?slow) */
+    bool slow;                     /* fill reads at SLOW_RATE on average (/ws?slow) */
+    double slow_start;             /* when the slow reading started (monotonic seconds) */
+    size_t slow_bytes;             /* bytes read since then */
     bool capture;                  /* HTTP/2: conn_write collects the HTTP/1.1 response in out */
     char *out;
     size_t out_len, out_cap;
 } conn;
 
 /* ---- I/O ---------------------------------------------------------------- */
+
+#define SLOW_RATE (2.5 * (1 << 20)) /* bytes per second a /ws?slow server reads */
+
+static double now_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
 
 static long conn_read(conn *c, void *p, size_t n) {
     if (c->ssl) {
@@ -103,10 +114,16 @@ static bool fill(conn *c) {
         c->buf = realloc(c->buf, c->cap);
     }
     size_t room = c->cap - c->len;
-    if (c->slow && room > 65536) room = 65536;
+    if (c->slow) {
+        /* paced by the clock, not by sleeps: a busy machine oversleeps, and the
+           rate would drop with it */
+        if (room > 65536) room = 65536;
+        double wait = c->slow_start + (double)c->slow_bytes / SLOW_RATE - now_seconds();
+        if (wait > 0) usleep((useconds_t)(wait * 1e6));
+    }
     long r = conn_read(c, c->buf + c->len, room);
     if (r <= 0) return false;
-    if (c->slow) usleep(50000);
+    if (c->slow) c->slow_bytes += (size_t)r;
     c->len += (size_t)r;
     return true;
 }
@@ -367,7 +384,7 @@ static void ws_loop(conn *c, const char *path, const char *headers);
  *   close1byte start the close handshake with a 1-byte payload (invalid)
  *   silent     never answer PINGs
  *   drop       close the connection right after the handshake, without a CLOSE frame
- *   slow       read about 1.3 MB/s (64 KiB per 50 ms)
+ *   slow       read 2.5 MiB/s, in reads of up to 64 KiB
  *   noread     stop reading after the handshake (keeps the connection for up to 30 s)
  *   deaf       record a CLOSE frame but neither answer it nor close the connection
  *   badaccept  answer the handshake with a wrong Sec-WebSocket-Accept
@@ -418,10 +435,7 @@ static void ws_loop(conn *c, const char *path, const char *headers) {
         return;
     }
     c->slow = strstr(query, "slow") != NULL;
-    if (c->slow) { /* a slow reader's window stays small */
-        int size = 64 << 10;
-        setsockopt(c->fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
-    }
+    c->slow_start = now_seconds();
     bool silent = strstr(query, "silent") != NULL, deaf = strstr(query, "deaf") != NULL;
     int close_code = 0;
     const char *cl = strstr(query, "close=");

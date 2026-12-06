@@ -15,6 +15,8 @@
 #include "gabriel.h"
 
 #include <curl/curl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <openssl/sha.h>
@@ -23,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/socket.h>
 #include <time.h>
 
 #define GAB_VERSION "0.1.0"
@@ -30,6 +33,7 @@
 #define WS_CLOSE_TIMEOUT 2.0          /* seconds to wait for the server's CLOSE */
 #define WS_FRAGMENT (64u << 10)       /* messages are sent in frames of this size, so that
                                          PING, PONG and CLOSE can go between them */
+#define WS_NOTSENT_LOWAT (128 << 10)  /* unsent bytes a WebSocket's kernel buffer may hold */
 
 /* One WebSocket frame waiting to be sent. */
 typedef struct ws_frame {
@@ -690,6 +694,25 @@ fail:
     return CURL_READFUNC_ABORT;
 }
 
+/* Limits the unsent data in a WebSocket's kernel send buffer. The buffer grows
+ * to megabytes on its own, and a PING written behind them waits until they are
+ * sent: on a slow uplink, longer than the PONG deadline. With the limit the
+ * socket stays unwritable while more is unsent, so the next fragment waits in
+ * ws_on_read and a control frame goes out after at most a few hundred KiB. */
+static int ws_on_socket(void *user, curl_socket_t fd, curlsocktype purpose) {
+    (void)user;
+#ifdef TCP_NOTSENT_LOWAT
+    if (purpose == CURLSOCKTYPE_IPCXN) {
+        int lowat = WS_NOTSENT_LOWAT;
+        setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &lowat, sizeof lowat); /* best effort */
+    }
+#else
+    (void)fd;
+    (void)purpose;
+#endif
+    return CURL_SOCKOPT_OK;
+}
+
 static void configure(gab_client *c, transfer *t) {
     CURL *e = t->easy = curl_easy_init();
     curl_easy_setopt(e, CURLOPT_PRIVATE, t);
@@ -716,6 +739,7 @@ static void configure(gab_client *c, transfer *t) {
         curl_easy_setopt(e, CURLOPT_UPLOAD, 1L); /* send through ws_on_read */
         curl_easy_setopt(e, CURLOPT_WS_OPTIONS, (long)CURLWS_NOAUTOPONG);
         curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
+        curl_easy_setopt(e, CURLOPT_SOCKOPTFUNCTION, ws_on_socket);
         if (t->timeout > 0) t->ws->handshake_deadline = now_seconds() + t->timeout;
         return;
     }
