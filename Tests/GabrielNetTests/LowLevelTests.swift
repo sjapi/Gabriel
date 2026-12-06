@@ -57,7 +57,7 @@ func eventually(_ seconds: Double = 20, _ condition: () -> Bool) async -> Bool {
     }
 
     @Test func timeoutThrowsNetworkError() async {
-        var request = Gabriel.Request(url: server.url("/delay/3000"))
+        var request = Gabriel.Request(url: server.url("/hang"))
         request.timeout = 0.2
         await #expect(throws: Gabriel.Error.self) { try await client.data(for: request) }
         do {

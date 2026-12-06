@@ -160,7 +160,7 @@ extension Server {
 
     @Test func timeoutCoversTheHandshake() async throws {
         let api = Gabriel(baseURL: server.url("/")) { $0.timeout = 0.3 }
-        await #expect { try await api.webSocket("delay/3000") } throws: { ($0 as? Gabriel.Error)?.kind == .timeout }
+        await #expect { try await api.webSocket("hang") } throws: { ($0 as? Gabriel.Error)?.kind == .timeout }
         let socket = try await api.webSocket("ws")
         try await Task.sleep(for: .milliseconds(500))
         try await socket.send("still open")
