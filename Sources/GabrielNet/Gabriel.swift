@@ -314,8 +314,12 @@ extension Gabriel {
             return message.isEmpty ? "\(kind)" : "\(kind): \(message)"
         }
 
-        /// Worth another try: the connection, not the request, failed.
-        var isTransient: Bool { [.timeout, .connect, .send, .receive].contains(kind) }
+        /// Worth another try: the connection, not the request, failed, and curl has not
+        /// already sent the request again on new connections (it does so up to 5 times
+        /// after a dropped reused connection or an HTTP/2 REFUSED_STREAM, then gives up).
+        var isTransient: Bool {
+            [.timeout, .connect, .send, .receive].contains(kind) && !message.hasPrefix("Connection died, tried")
+        }
     }
 }
 

@@ -106,6 +106,16 @@ import Testing
         #expect(server.hits(3) == 6)
     }
 
+    @Test func swiftLayerDoesNotRepeatWhatCurlAlreadyRetried() async {
+        // curl gave up after its own 5 retries; 2 more rounds would make 18 attempts
+        let ca = self.ca
+        let api = Gabriel { $0.caFile = ca; $0.retry = Gabriel.Retry(baseDelay: 0.01) }
+        await #expect { try await api.get(server.url("/h2/refuse/9/63")) } throws: {
+            ($0 as? Gabriel.Error)?.kind == .receive
+        }
+        #expect(server.hits(9) == 6)
+    }
+
     @Test func resetStreamIsAProtocolErrorAndIsNotRetried() async {
         let r = Client(caFile: ca).fetch(server.url("/h2/rst/4/2"))   // INTERNAL_ERROR
         #expect(r.error == GAB_ERR_PROTOCOL)
