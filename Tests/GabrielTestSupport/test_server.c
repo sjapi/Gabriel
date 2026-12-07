@@ -68,6 +68,7 @@ struct ts_server {
     pthread_t h3_thread;
     atomic_uint h3_accepted;
     atomic_uint h3_resumed;        /* QUIC handshakes that resumed a TLS session */
+    atomic_uint h3_closed;         /* CONNECTION_CLOSE frames sent */
     int h3_wake[2];                /* a worker writes a byte when it finishes */
     int h3_workers;                /* running jobs, guarded by lock */
     struct h3_job *h3_done;        /* finished jobs, guarded by lock */
@@ -1448,7 +1449,10 @@ static void h3_close(ts_server *s, h3_conn *h) {
     ngtcp2_ccerr_default(&err);
     ngtcp2_ccerr_set_application_error(&err, NGHTTP3_H3_NO_ERROR, NULL, 0);
     ngtcp2_ssize n = ngtcp2_conn_write_connection_close(h->quic, &ps.path, &pi, buf, sizeof buf, &err, h3_now());
-    if (n > 0) h3_send(s, h, buf, (size_t)n);
+    if (n > 0) {
+        h3_send(s, h, buf, (size_t)n);
+        atomic_fetch_add(&s->h3_closed, 1);
+    }
 }
 
 static h3_conn *h3_lookup(ts_server *s, const uint8_t *dcid, size_t dcid_len) {
@@ -1845,6 +1849,15 @@ void ts_server_set_tls_delay(ts_server *s, int ms) { atomic_store(&s->tls_delay_
 uint32_t ts_server_h3_resumed(const ts_server *s) {
 #if TS_HTTP3
     return atomic_load(&((ts_server *)s)->h3_resumed);
+#else
+    (void)s;
+    return 0;
+#endif
+}
+
+uint32_t ts_server_h3_closed(const ts_server *s) {
+#if TS_HTTP3
+    return atomic_load(&((ts_server *)s)->h3_closed);
 #else
     (void)s;
     return 0;

@@ -212,9 +212,8 @@ struct HTTP3Tests {
         let client = client()
         let r = client.fetch(server.url("/h3/close-after"))
         #expect(r.error == GAB_OK && r.text == "ok" && r.httpVersion == 30)
-        // curl looks at an idle connection's incoming packets at most once a second
-        // before reusing it; a request that races the close fails like over TCP
-        usleep(1_200_000)
+        // a request that races the close fails like over TCP
+        waitForTheIdleClose(after: Date())
         let next = client.fetch(server.url("/get"))
         #expect(next.error == GAB_OK, "\(next.message)")
         #expect(next.httpVersion == 30)
@@ -222,10 +221,19 @@ struct HTTP3Tests {
         #expect(server.h3Connections == 2)
     }
 
+    /// Waits until the server has closed the idle connection of /h3/close-after and
+    /// curl will look at it again. Before reusing an idle connection, curl reads its
+    /// incoming packets (the CONNECTION_CLOSE), but at most once a second.
+    private func waitForTheIdleClose(after fetched: Date) {
+        #expect(eventually { server.h3Closed == 1 }, "the server did not close the connection")
+        let left = 1.1 - Date().timeIntervalSince(fetched)
+        if left > 0 { usleep(UInt32(left * 1_000_000)) }
+    }
+
     @Test func secondConnectionResumesTheTLSSession() {
         let client = client()
         _ = client.fetch(server.url("/h3/close-after"))
-        usleep(1_200_000)   // see serverClosingAnIdleConnection
+        waitForTheIdleClose(after: Date())
         let next = client.fetch(server.url("/get"))
         #expect(next.error == GAB_OK && next.httpVersion == 30, "\(next.message)")
         #expect(!next.metrics.reused_connection)

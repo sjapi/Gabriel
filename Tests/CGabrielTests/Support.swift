@@ -34,6 +34,8 @@ final class TestServer {
     /// QUIC connections accepted.
     var h3Connections: UInt32 { ts_server_h3_connections(raw) }
     var h3Resumed: UInt32 { ts_server_h3_resumed(raw) }
+    /// QUIC connections the server has closed.
+    var h3Closed: UInt32 { ts_server_h3_closed(raw) }
     func refuseQUIC(afterMilliseconds ms: Int32) { ts_server_h3_refuse_after(raw, ms) }
     func delayTLS(milliseconds ms: Int32) { ts_server_set_tls_delay(raw, ms) }
     /// Requests seen with this key by the counting routes (/flaky, /h2/refuse, ...).

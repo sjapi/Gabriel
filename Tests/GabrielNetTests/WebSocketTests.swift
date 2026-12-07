@@ -194,8 +194,7 @@ extension Server {
     @Test func pingIntervalKeepsAnAnsweringSocketOpen() async throws {
         let api = Gabriel(baseURL: server.url("/")) { $0.webSocketPingInterval = 0.1 }
         let socket = try await api.webSocket("ws")
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(server.pings >= 2, "PINGs reach the server")
+        #expect(await eventually { server.pings >= 2 }, "PINGs reach the server")
         try await socket.send("alive")
         var iterator = socket.messages.makeAsyncIterator()
         #expect(try await iterator.next() == .text("alive"))

@@ -402,9 +402,8 @@ func eventually(_ seconds: Double = 20, _ condition: () -> Bool) -> Bool {
         let client = Client(pingInterval: 0.1)
         let socket = client.openSocket(server.wsURL("/ws"))
         #expect(socket.waitOpen())
-        usleep(600_000)
+        #expect(eventually { server.pings >= 3 }, "PINGs reach the server")
         #expect(!socket.isClosed)
-        #expect(server.pings >= 3, "PINGs reach the server")
         client.send(socket, "still here")
         #expect(socket.waitMessages(1))
     }
