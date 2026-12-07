@@ -14,12 +14,14 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VERSION=${1:-}
 OUT=$ROOT/.build/release
-NAMES="CCurl COpenSSL CNghttp2"
-license() { # xcframework name -> its library's license in Vendor/
+NAMES="CCurl COpenSSL CNghttp2 CNgtcp2 CNghttp3"
+license() { # xcframework name -> its library's license files in Vendor/
     case $1 in
     CCurl) echo Vendor/curl/COPYING ;;
     COpenSSL) echo Vendor/openssl/LICENSE.txt ;;
     CNghttp2) echo Vendor/nghttp2/COPYING ;;
+    CNgtcp2) echo Vendor/ngtcp2/COPYING ;;
+    CNghttp3) echo Vendor/nghttp3/COPYING Vendor/nghttp3/lib/sfparse/COPYING ;; # sfparse is compiled in
     esac
 }
 
@@ -36,11 +38,17 @@ echo "==> zipping"
 rm -rf "$OUT" && mkdir -p "$OUT"
 for name in $NAMES; do
     # each zip carries its library's license; SwiftPM and Xcode ignore the extra file
-    lic=$(license "$name")
-    [ -s "$lic" ] || { echo "missing license $lic for $name" >&2; exit 1; }
-    cp "$lic" "Artifacts/$name.xcframework/LICENSE"
+    lics=$(license "$name")
+    for lic in $lics; do [ -s "$lic" ] || { echo "missing license $lic for $name" >&2; exit 1; }; done
+    # shellcheck disable=SC2086
+    cat $lics > "Artifacts/$name.xcframework/LICENSE"
     ditto -c -k --sequesterRsrc --keepParent "Artifacts/$name.xcframework" "$OUT/$name.xcframework.zip"
     sum=$(swift package compute-checksum "$OUT/$name.xcframework.zip")
+    # a library new in this release gets its line in depsChecksums
+    grep -q "^    \"$name\": \"" Package.swift ||
+        sed -i '' -E "/^let depsChecksums = \[/a\\
+    \"$name\": \"$(printf '0%.0s' $(seq 64))\",
+" Package.swift
     sed -i '' -E "s/(\"$name\": \")[0-9a-f]{64}\"/\1$sum\"/" Package.swift
     grep -q "\"$name\": \"$sum\"" Package.swift || { echo "Package.swift: no checksum line for $name" >&2; exit 1; }
     printf '%-10s %6s  %s\n' "$name" "$(du -h "$OUT/$name.xcframework.zip" | cut -f1)" "$sum"

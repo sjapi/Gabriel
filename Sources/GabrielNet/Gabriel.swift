@@ -39,9 +39,10 @@ public final class Gabriel: @unchecked Sendable {
         /// Seconds to set up a connection, including TLS.
         public var connectTimeout: TimeInterval = 15
         /// Parallel connections to one host; more requests wait in line.
-        /// Over HTTP/2, parallel requests share one connection.
+        /// Over HTTP/2 and HTTP/3, parallel requests share one connection.
         public var maxConnectionsPerHost = 6
-        /// HTTP/2 when the server offers it, or `.http1` to always use HTTP/1.1.
+        /// HTTP/2 when the server offers it, `.http3` to try HTTP/3 first, or
+        /// `.http1` to always use HTTP/1.1.
         public var httpVersion: HTTPVersion = .automatic
         /// Seconds between PINGs on each WebSocket; 0 sends none. A socket fails
         /// with a `.timeout` error when no PONG arrives before the next PING is due.
@@ -59,6 +60,15 @@ public final class Gabriel: @unchecked Sendable {
         /// Always HTTP/1.1: for debugging, servers or proxies with broken
         /// HTTP/2, and benchmarks.
         case http1
+        /// HTTP/3 over QUIC (UDP) for HTTPS, with `.automatic` over TCP as the
+        /// fallback: TCP starts when QUIC fails or gets no answer within 100 ms,
+        /// and the first connection to finish its handshake wins. Plain
+        /// `http://` URLs use HTTP/1.1. See <doc:HTTP3>.
+        ///
+        /// Needs the `CNgtcp2` and `CNghttp3` libraries. The 0.1.0 release zips
+        /// do not have them: until a release that does, `.http3` quietly works
+        /// like `.automatic`.
+        case http3
     }
 
     /// The settings this client was created with.
@@ -84,7 +94,11 @@ public final class Gabriel: @unchecked Sendable {
         var config = gab_config_default()
         config.connect_timeout = configuration.connectTimeout
         config.max_connections_per_host = UInt32(max(1, configuration.maxConnectionsPerHost))
-        config.http_version = configuration.httpVersion == .http1 ? GAB_HTTP_1_1 : GAB_HTTP_AUTOMATIC
+        config.http_version = switch configuration.httpVersion {
+        case .automatic: GAB_HTTP_AUTOMATIC
+        case .http1: GAB_HTTP_1_1
+        case .http3: GAB_HTTP_3
+        }
         config.ws_ping_interval = max(0, configuration.webSocketPingInterval)
         // the C client copies the strings
         raw = withOptionalCString(configuration.userAgent) { agent in
@@ -253,9 +267,9 @@ extension Gabriel {
     public struct Metrics: Sendable {
         /// DNS resolution done.
         public var nameLookup: TimeInterval
-        /// TCP connection established.
+        /// TCP connection established; for HTTP/3 the QUIC handshake done.
         public var connect: TimeInterval
-        /// TLS handshake done; 0 for plain HTTP.
+        /// TLS handshake done (within the QUIC handshake for HTTP/3); 0 for plain HTTP.
         public var tlsHandshake: TimeInterval
         /// First response byte received.
         public var firstByte: TimeInterval

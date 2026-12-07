@@ -23,6 +23,8 @@ CPU. Details and method are in the result file.
 
 ## History
 
+- [2026-12-07, simulator, HTTP/3](results/2026-12-07-simulator-http3.md): `http3` branch,
+  `.http3` vs `.automatic` vs URLSession; cold request to dogechain.com 227 ms to 161 ms
 - [2026-12-05, iPhone Air, HTTP/2](results/2026-12-05-iphone-air-http2.md): Gabriel `99b7d8c`,
   HTTP/2 with nghttp2; parallel requests 355 ms to 197 ms, app +0.2 MB
 - [2026-12-05, iPhone Air](results/2026-12-05-iphone-air.md): first run, Gabriel `5ccbd1d`, HTTP/1.1 only

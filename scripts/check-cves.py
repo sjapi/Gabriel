@@ -7,7 +7,8 @@ Sources, merged by CVE id:
                          of the same library (CANARIES) must return advisories.
   curl                   https://curl.se/docs/vuln.json (curl's own OSV feed)
   OpenSSL                https://openssl-library.org/news/secjson/ (CVE JSON 5)
-  nghttp2                its GitHub security advisories
+  nghttp2, ngtcp2,       their GitHub security advisories (nghttp3 has had none
+  nghttp3                so far, so an empty list is fine for it)
 
 usage: check-cves.py [--lock deps.lock] [--issues issues.json]
 
@@ -32,12 +33,16 @@ OSV_QUERY = "https://api.osv.dev/v1/query"
 CURL_FEED = "https://curl.se/docs/vuln.json"
 OPENSSL_INDEX = "https://openssl-library.org/news/secjson/"
 NGHTTP2_ADVISORIES = "https://api.github.com/repos/nghttp2/nghttp2/security-advisories?per_page=100"
+NGTCP2_ADVISORIES = "https://api.github.com/repos/ngtcp2/ngtcp2/security-advisories?per_page=100"
+NGHTTP3_ADVISORIES = "https://api.github.com/repos/ngtcp2/nghttp3/security-advisories?per_page=100"
 
-# Release commits with known CVEs: curl-8_11_0, openssl-3.0.0, nghttp2 v1.50.0.
+# Release commits with known CVEs: curl-8_11_0, openssl-3.0.0, nghttp2 v1.50.0,
+# ngtcp2 v1.9.0. nghttp3 has no known CVE, so no canary.
 CANARIES = {
     "curl": "b1ef0e1a01c0bb6ee5367bd9c186a603bde3615a",
     "openssl": "89cd17a031e022211684eb7eb41190cf1910f9fa",
     "nghttp2": "87fef4ab71bebb2168f8d3d554df8d2f0f01f497",
+    "ngtcp2": "491193ce1fcff6dcaf2518cf054298700e077112",
 }
 
 
@@ -78,7 +83,7 @@ def parse_lock(text):
 
 
 def version_of(tag):
-    """curl-8_23_0, openssl-4.1.1, v1.71.0 -> 8.23.0, 4.1.1, 1.71.0"""
+    """curl-8_23_0, openssl-4.1.1, v1.71.0, v1.26.0 -> 8.23.0, 4.1.1, 1.71.0, 1.26.0"""
     return re.sub(r"^(curl-|openssl-|nghttp2-|v)", "", tag.lower()).replace("_", ".")
 
 
@@ -344,10 +349,10 @@ def ghsa_range_hit(version, spec):
     return True
 
 
-def check_nghttp2_advisories(http, dep):
-    advisories = get_json(http, "GET", NGHTTP2_ADVISORIES)
-    if not isinstance(advisories, list) or not advisories:
-        raise unexpected("GitHub advisories for nghttp2", str(advisories)[:120])
+def check_github_advisories(http, dep, url, may_be_empty=False):
+    advisories = get_json(http, "GET", url)
+    if not isinstance(advisories, list) or (not advisories and not may_be_empty):
+        raise unexpected(f"GitHub advisories for {dep.name}", str(advisories)[:120])
     findings = []
     for a in advisories:
         if a.get("withdrawn_at") or a.get("state", "published") != "published":
@@ -361,10 +366,24 @@ def check_nghttp2_advisories(http, dep):
     return findings
 
 
+def check_nghttp2_advisories(http, dep):
+    return check_github_advisories(http, dep, NGHTTP2_ADVISORIES)
+
+
+def check_ngtcp2_advisories(http, dep):
+    return check_github_advisories(http, dep, NGTCP2_ADVISORIES)
+
+
+def check_nghttp3_advisories(http, dep):
+    return check_github_advisories(http, dep, NGHTTP3_ADVISORIES, may_be_empty=True)
+
+
 SOURCES = {
     "curl": [check_osv, check_curl_feed],
     "openssl": [check_osv, check_openssl_feed],
     "nghttp2": [check_osv, check_nghttp2_advisories],
+    "ngtcp2": [check_osv, check_ngtcp2_advisories],
+    "nghttp3": [check_osv, check_nghttp3_advisories],
 }
 
 

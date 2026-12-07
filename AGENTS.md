@@ -6,16 +6,17 @@ app instead? Read https://sjapi.github.io/Gabriel/llms-full.txt.
 ## What this is
 
 An HTTP client for iOS and macOS: a C core on libcurl + OpenSSL + nghttp2
-(built from source) and a thin Swift async/await layer on top.
+(HTTP/2) + ngtcp2 and nghttp3 (HTTP/3), built from source, and a thin Swift
+async/await layer on top.
 
 | Path | What |
 |---|---|
 | `Sources/CGabriel/` | C99 core. Public header `include/gabriel.h`, prefix `gab_` / `GAB_` |
 | `Sources/GabrielNet/` | Swift API. `Gabriel.swift`: client, Request, Response, Error, C bridge. `API.swift`: verbs, auth, retry, bodies. `WebSocket.swift`: WebSockets |
 | `Sources/GabrielNet/Gabriel.docc/` | DocC articles |
-| `Tests/GabrielTestSupport/test_server.c` | in-process HTTP/HTTPS server every test talks to; HTTP/2 over TLS with `ts_server_start_http2` |
+| `Tests/GabrielTestSupport/test_server.c` | in-process HTTP/HTTPS server every test talks to; HTTP/2 over TLS with `ts_server_start_http2`, HTTP/3 over QUIC (same port number, UDP) with `ts_server_start_http3` |
 | `Tests/CGabrielTests/`, `Tests/GabrielNetTests/` | Swift Testing suites |
-| `Vendor/curl`, `Vendor/openssl`, `Vendor/nghttp2` | pinned submodules (`deps.lock`); never edit |
+| `Vendor/curl`, `Vendor/openssl`, `Vendor/nghttp2`, `Vendor/ngtcp2`, `Vendor/nghttp3` | pinned submodules (`deps.lock`); never edit |
 | `Artifacts/` | xcframeworks built by `scripts/build-deps.sh`, gitignored |
 | `scripts/release.sh` | builds, zips and checksums the xcframeworks for a release, updates `Package.swift` |
 
@@ -24,8 +25,9 @@ The Swift module is `GabrielNet` (`import GabrielNet`); its main type is
 
 ## Setup, build, test
 
-1. `git submodule update --init --checkout --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2`
-   (again after `deps.lock` changes). `.gitmodules` sets `update = none` so
+1. `git submodule update --init --checkout --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2 Vendor/ngtcp2 Vendor/nghttp3`
+   (again after `deps.lock` changes). `scripts/build-deps.sh` also fetches
+   nghttp3's own submodule `lib/sfparse`. `.gitmodules` sets `update = none` so
    SwiftPM does not clone the sources (2 GB with OpenSSL's own submodules) for
    package users; `--checkout` overrides it.
 2. `brew install cmake` then `scripts/build-deps.sh` (about 10 minutes; needed
@@ -55,9 +57,10 @@ The Swift module is `GabrielNet` (`import GabrielNet`); its main type is
 
 ## Dependencies: local or released
 
-`Package.swift` takes curl, OpenSSL and nghttp2 from `Artifacts/` when that
+`Package.swift` takes curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 from `Artifacts/` when that
 folder exists, otherwise from the zips on the GitHub release `depsVersion`
-(what app developers get). `GABRIEL_LOCAL_DEPS=1` forces `Artifacts/`,
+(what app developers get; ngtcp2 and nghttp3 only from releases that have
+their zips, 0.1.0 has none). `GABRIEL_LOCAL_DEPS=1` forces `Artifacts/`,
 `GABRIEL_LOCAL_DEPS=0` forces the release zips. CI builds `Artifacts/`, so it
 tests the local build. Releasing: add a `CHANGELOG.md` section, then
 `scripts/release.sh X.Y.Z` (semver, no "v"); it prints the remaining steps.

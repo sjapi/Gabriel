@@ -2,8 +2,8 @@
 import Foundation
 import PackageDescription
 
-// curl, OpenSSL and nghttp2 come as prebuilt xcframeworks attached to the
-// GitHub release (scripts/release.sh builds them and writes these lines).
+// curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 come as prebuilt xcframeworks
+// attached to the GitHub release (scripts/release.sh builds them and writes these lines).
 // A checkout with Artifacts/ (scripts/build-deps.sh) uses those instead;
 // GABRIEL_LOCAL_DEPS=1 or =0 forces one or the other.
 let depsVersion = "0.1.0"
@@ -17,6 +17,10 @@ case "1": true
 case "0": false
 default: FileManager.default.fileExists(atPath: Context.packageDirectory + "/Artifacts")
 }
+// HTTP/3 (QUIC) libraries: in Artifacts/, and in the releases that have their zips
+// (0.1.0 has none: its curl has no HTTP/3, and .http3 then uses HTTP/2)
+let quicDeps = ["CNgtcp2", "CNghttp3"].filter { localDeps || depsChecksums[$0] != nil }
+let quicTargets: [Target.Dependency] = quicDeps.map { .target(name: $0) }
 
 func dependency(_ name: String) -> Target {
     localDeps
@@ -28,6 +32,10 @@ func dependency(_ name: String) -> Target {
         )
 }
 
+let binaries = (["CCurl", "COpenSSL", "CNghttp2"] + quicDeps).map(dependency)
+let curlDeps: [Target.Dependency] = ["CCurl", "COpenSSL", "CNghttp2"] + quicTargets
+let testServerDeps: [Target.Dependency] = ["COpenSSL", "CNghttp2"] + quicTargets
+
 let package = Package(
     name: "Gabriel",
     platforms: [.iOS(.v17), .macOS(.v14)],
@@ -35,14 +43,11 @@ let package = Package(
         .library(name: "CGabriel", targets: ["CGabriel"]),
         .library(name: "GabrielNet", targets: ["GabrielNet"]),
     ],
-    targets: [
-        dependency("CCurl"),
-        dependency("COpenSSL"),
-        dependency("CNghttp2"),
+    targets: binaries + [
         // C API: one network thread driving libcurl's multi interface.
         .target(
             name: "CGabriel",
-            dependencies: ["CCurl", "COpenSSL", "CNghttp2"],
+            dependencies: curlDeps,
             // privacy manifest for the C code and the libraries it links, so it
             // reaches the app with either product
             resources: [.copy("PrivacyInfo.xcprivacy")],
@@ -55,8 +60,10 @@ let package = Package(
         ),
         // Swift async/await layer over the C API.
         .target(name: "GabrielNet", dependencies: ["CGabriel"]),
-        // In-process HTTP/HTTPS (and HTTP/2) server used only by the tests.
-        .target(name: "GabrielTestSupport", dependencies: ["COpenSSL", "CNghttp2"], path: "Tests/GabrielTestSupport",
+        // In-process HTTP/HTTPS (HTTP/2, HTTP/3) server used only by the tests.
+        .target(name: "GabrielTestSupport",
+                dependencies: testServerDeps,
+                path: "Tests/GabrielTestSupport",
                 linkerSettings: [.linkedLibrary("z")]),
         .testTarget(name: "CGabrielTests", dependencies: ["CGabriel", "GabrielNet", "GabrielTestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "GabrielNetTests", dependencies: ["GabrielNet", "GabrielTestSupport"]),

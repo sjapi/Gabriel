@@ -2,7 +2,7 @@ import CGabriel
 import Darwin
 import Testing
 
-/// The bundled OpenSSL, curl and nghttp2 link into the app but are not exported from it.
+/// The bundled OpenSSL, curl, nghttp2, ngtcp2 and nghttp3 link into the app but are not exported from it.
 /// Apple's private libboringssl, libcurl and libapple_nghttp2 export the same names, and
 /// App Review flags them (for example `_OPENSSL_cleanse`, `_BIO_s_socket`) as non-public symbols.
 @Suite struct SymbolTests {
@@ -26,7 +26,8 @@ import Testing
     }
 
     @Test(arguments: ["OPENSSL_cleanse", "BIO_s_socket", "SSL_new", "EVP_sha256",
-                      "curl_easy_init", "curl_multi_perform", "nghttp2_session_client_new"])
+                      "curl_easy_init", "curl_multi_perform", "nghttp2_session_client_new",
+                      "ngtcp2_conn_client_new_versioned", "nghttp3_conn_client_new"])
     func bundledLibrariesAreNotExported(symbol: String) throws {
         let image = try ourImage()
         #expect(exporter(of: symbol, from: image.handle) != image.path)

@@ -13,3 +13,13 @@
 	url = https://github.com/nghttp2/nghttp2.git
 	shallow = true
 	update = none
+[submodule "Vendor/ngtcp2"]
+	path = Vendor/ngtcp2
+	url = https://github.com/ngtcp2/ngtcp2.git
+	shallow = true
+	update = none
+[submodule "Vendor/nghttp3"]
+	path = Vendor/nghttp3
+	url = https://github.com/ngtcp2/nghttp3.git
+	shallow = true
+	update = none

@@ -193,6 +193,22 @@ const char *gab_error_name(gab_error error) {
     return "unknown";
 }
 
+/* curl's messages for a certificate or a pin that is not trusted (vtls/openssl.c, vtls/apple.c) */
+static bool is_trust_failure(const char *message) {
+    static const char *const prefixes[] = {
+        "SSL certificate ",               /* problem, verification failed, OpenSSL verify result, revocation */
+        "SSL: public key does not match pinned public key",
+        "SSL: no alternative certificate subject name",
+        "SSL: certificate subject name",
+        "SSL: unable to obtain common name",
+        "SSL: Certificate issuer check failed",
+        "Apple SecTrust verification failed",
+    };
+    for (size_t i = 0; i < sizeof prefixes / sizeof *prefixes; i++)
+        if (!strncmp(message, prefixes[i], strlen(prefixes[i]))) return true;
+    return false;
+}
+
 static gab_error map_error(CURLcode code) {
     switch (code) {
     case CURLE_OK: return GAB_OK;
@@ -219,7 +235,9 @@ static gab_error map_error(CURLcode code) {
     case CURLE_WEIRD_SERVER_REPLY:
     case CURLE_BAD_CONTENT_ENCODING:
     case CURLE_HTTP2:
-    case CURLE_HTTP2_STREAM: return GAB_ERR_PROTOCOL;
+    case CURLE_HTTP2_STREAM:
+    case CURLE_HTTP3: return GAB_ERR_PROTOCOL;
+    case CURLE_QUIC_CONNECT_ERROR: return GAB_ERR_CONNECT;
     case CURLE_ABORTED_BY_CALLBACK: return GAB_ERR_CANCELLED;
     default: return GAB_ERR_INTERNAL;
     }
@@ -751,9 +769,13 @@ static void configure(gab_client *c, transfer *t) {
     if (c->http_version == GAB_HTTP_1_1) {
         curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
     } else {
-        curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
+        /* HTTP/3: QUIC first, TCP (HTTP/2 or 1.1) as curl's fallback race. A curl built
+           without ngtcp2 and nghttp3 refuses it: then GAB_HTTP_AUTOMATIC, as documented */
+        if (c->http_version != GAB_HTTP_3 ||
+            curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_3) != CURLE_OK)
+            curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
         /* wait for a connection still in its handshake: if it turns out to be
-           HTTP/2, parallel requests share it instead of opening more */
+           HTTP/2 or HTTP/3, parallel requests share it instead of opening more */
         curl_easy_setopt(e, CURLOPT_PIPEWAIT, 1L);
     }
     if (t->timeout > 0) curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, (long)(t->timeout * 1000));
@@ -992,8 +1014,26 @@ static void *network_main(void *arg) {
                 transfer *t = NULL;
                 curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&t);
                 CURLcode result = msg->data.result;
-                if (t->ws) ws_complete(c, t, result);
-                else finish(c, t, map_error(result), result == CURLE_OK ? "" : (t->error[0] ? t->error : curl_easy_strerror(result)));
+                if (t->ws) {
+                    ws_complete(c, t, result);
+                } else {
+                    gab_error error = map_error(result);
+                    /* with GAB_HTTP_3 curl returns the QUIC attempt's error when both attempts
+                       failed; a TCP attempt that failed on trust says more */
+                    if ((error == GAB_ERR_TIMEOUT || error == GAB_ERR_CONNECT) && is_trust_failure(t->error))
+                        error = GAB_ERR_TLS;
+                    finish(c, t, error, result == CURLE_OK ? "" : (t->error[0] ? t->error : curl_easy_strerror(result)));
+                }
+            }
+        }
+        /* GAB_HTTP_3: curl keeps racing QUIC after the TCP attempt failed, until QUIC fails
+           too or the connect timeout ends it. A certificate or pin that is not trusted fails
+           on QUIC as well (same host, same certificate), so end the request now. curl writes
+           the first failure of any attempt into the error buffer. */
+        if (c->http_version == GAB_HTTP_3) {
+            for (transfer *t = c->running, *next; t; t = next) {
+                next = t->next;
+                if (!t->ws && !t->response_delivered && is_trust_failure(t->error)) finish(c, t, GAB_ERR_TLS, t->error);
             }
         }
         /* wait on the HTTP multi, with the WebSocket multi's sockets and timer added */
@@ -1039,7 +1079,8 @@ gab_client *gab_client_create(const gab_config *config) {
     c->pin = dup_or_null(cfg.pinned_public_key);
     c->connect_timeout = cfg.connect_timeout > 0 ? cfg.connect_timeout : 15;
     c->ws_ping_interval = cfg.ws_ping_interval > 0 ? cfg.ws_ping_interval : 0;
-    c->http_version = cfg.http_version == GAB_HTTP_1_1 ? GAB_HTTP_1_1 : GAB_HTTP_AUTOMATIC;
+    c->http_version = cfg.http_version == GAB_HTTP_1_1 || cfg.http_version == GAB_HTTP_3 ? cfg.http_version
+                                                                                          : GAB_HTTP_AUTOMATIC;
     curl_multi_setopt(c->multi, CURLMOPT_MAX_HOST_CONNECTIONS,
                       (long)(cfg.max_connections_per_host ? cfg.max_connections_per_host : 6));
     pthread_mutex_init(&c->lock, NULL);

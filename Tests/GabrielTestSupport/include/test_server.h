@@ -30,7 +30,8 @@
  *                      badutf8, badreason, auth=<token>) are described in test_server.c
  *   /ws-reject         401 instead of a WebSocket handshake
  *
- * HTTP/2-only routes (/h2/rst, /h2/refuse, /h2/goaway, ...) are listed in test_server.c.
+ * HTTP/2-only routes (/h2/rst, /h2/refuse, /h2/goaway, ...) and HTTP/3-only routes
+ * (/h3/reset, /h3/close, /h3/close-after) are listed in test_server.c.
  */
 #ifndef GABRIEL_TEST_SERVER_H
 #define GABRIEL_TEST_SERVER_H
@@ -45,7 +46,18 @@ ts_server *ts_server_start(const char *cert_file, const char *key_file);
 /* Like ts_server_start; with http2 and TLS it also offers "h2" through ALPN and
  * serves the same routes over HTTP/2, the streams of a connection concurrently. */
 ts_server *ts_server_start_http2(const char *cert_file, const char *key_file, bool http2);
+/* Like ts_server_start_http2 with HTTP/2, plus HTTP/3 over QUIC on the UDP port with
+ * the same number, serving the same routes. With blackhole the UDP port drops every
+ * packet instead, like a network that blocks QUIC. NULL without a certificate, or
+ * when the package was built without ngtcp2 and nghttp3. */
+ts_server *ts_server_start_http3(const char *cert_file, const char *key_file, bool blackhole);
+/* Whether ts_server_start_http3 can work: the package was built with ngtcp2 and nghttp3. */
+bool ts_server_http3_supported(void);
 uint16_t ts_server_port(const ts_server *server);
+/* QUIC connections accepted so far. */
+uint32_t ts_server_h3_connections(const ts_server *server);
+/* QUIC connections whose TLS handshake resumed an earlier session. */
+uint32_t ts_server_h3_resumed(const ts_server *server);
 /* TCP connections accepted so far. */
 uint32_t ts_server_connections(const ts_server *server);
 /* TLS connections that resumed an earlier session. */

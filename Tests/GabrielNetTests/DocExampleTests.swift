@@ -73,6 +73,16 @@ private func json(_ text: String, status: Int = 200) -> Gabriel.Response {
         #expect(Gabriel(baseURL: url).configuration.httpVersion == .automatic)
     }
 
+    @Test func http3() async throws {
+        let api = Gabriel(baseURL: URL(string: "https://api.example.com/v1")!) {
+            $0.httpVersion = .http3
+            $0.transport = { _ in json(#"{"id":42,"name":"Anna"}"#) }
+        }
+        let user: User = try await api.get("users/42")
+        #expect(user.id == 42)
+        #expect(api.configuration.httpVersion == .http3)
+    }
+
     @Test func errorsAndRetries() async throws {
         let api = Gabriel(baseURL: url) {
             $0.retry = .none

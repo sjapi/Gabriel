@@ -8,14 +8,15 @@
 **Networking for iOS and macOS.** Named after the archangel who carried messages.
 
 A small, fully open-source HTTP client: a C API on top of
-libcurl, OpenSSL and nghttp2 built from source, plus a thin Swift async/await layer.
-HTTPS uses HTTP/2 when the server offers it.
+libcurl, OpenSSL, nghttp2, ngtcp2 and nghttp3 built from source, plus a thin Swift
+async/await layer. HTTPS uses HTTP/2 when the server offers it, and HTTP/3 (QUIC)
+when asked for.
 
 | Layer | What |
 |---|---|
 | `GabrielNet` (Swift) | `import GabrielNet`, then `Gabriel(baseURL:)` with `get`, `post`, `download`, … |
 | `CGabriel` (C) | `gabriel.h`, `gab_*`: one network thread driving the libcurl multi interface |
-| `CCurl`, `COpenSSL`, `CNghttp2` | xcframeworks built from `Vendor/curl`, `Vendor/openssl` and `Vendor/nghttp2`, prebuilt on each release |
+| `CCurl`, `COpenSSL`, `CNghttp2`, `CNgtcp2`, `CNghttp3` | xcframeworks built from `Vendor/curl`, `Vendor/openssl`, `Vendor/nghttp2`, `Vendor/ngtcp2` and `Vendor/nghttp3`, prebuilt on each release |
 
 TLS certificates are verified with the system trust store (Apple SecTrust)
 unless a CA file is configured. Certificate pinning is supported.
@@ -60,10 +61,15 @@ networking stack, so it gets none of the system's networking policy:
   account (URLSession's `allowsConstrainedNetworkAccess` has no counterpart).
 - **App Transport Security** does not apply. TLS is checked by Gabriel itself:
   the system trust store through SecTrust, or a CA file, plus optional pinning.
-- **HTTP/3** is not built in. HTTPS uses HTTP/2 when the server offers it,
-  otherwise HTTP/1.1; URLSession can use HTTP/3 (QUIC).
-- **App size.** curl, OpenSSL and nghttp2 are linked statically. The static
-  archives are about 12.5 MB before linking; check the size of your release build.
+- **HTTP/3** is used only with `httpVersion = .http3` (QUIC first, HTTP/2 over
+  TCP as the fallback). URLSession also discovers it through `Alt-Svc` headers
+  and DNS HTTPS records; Gabriel does not. It needs the `CNgtcp2` and `CNghttp3`
+  xcframeworks, which the 0.1.0 release does not have: until a release that
+  includes them, `.http3` falls back to HTTP/2 without an error.
+- **App size.** curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 are linked statically.
+  The static archives are about 13 MB per architecture before linking; linked
+  into an iOS app they add about 5.4 MB (2.7 MB compressed). Check the size of
+  your release build.
 - **Export compliance.** The App Store asks about encryption. Standard HTTPS
   usually qualifies for the exemption.
 
@@ -78,7 +84,7 @@ In `Package.swift`:
 .product(name: "GabrielNet", package: "Gabriel"),   // or "CGabriel" for the C API
 ```
 
-curl, OpenSSL and nghttp2 come prebuilt as xcframeworks attached to the
+curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 come prebuilt as xcframeworks attached to the
 release (iOS 17+, macOS 14+; arm64, and x86_64 for the simulator and macOS),
 so there is no build step. While the version is 0.x, a breaking change bumps
 the minor version: see [CHANGELOG.md](CHANGELOG.md).
@@ -86,7 +92,7 @@ the minor version: see [CHANGELOG.md](CHANGELOG.md).
 ## Working on Gabriel
 
 ```sh
-git submodule update --init --checkout --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2
+git submodule update --init --checkout --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2 Vendor/ngtcp2 Vendor/nghttp3
 brew install cmake
 scripts/build-deps.sh      # writes Artifacts/*.xcframework
 swift test
@@ -96,10 +102,10 @@ With `Artifacts/` present the package uses it instead of the release zips.
 `GABRIEL_LOCAL_DEPS=1` forces the local build, `GABRIEL_LOCAL_DEPS=0` the
 release zips. A release is `scripts/release.sh X.Y.Z`: see [AGENTS.md](AGENTS.md).
 
-## Updating curl, OpenSSL and nghttp2
+## Updating curl, OpenSSL, nghttp2, ngtcp2 and nghttp3
 
 ```sh
-scripts/update-deps.sh     # pins the three submodules to the latest GitHub release tags, writes deps.lock
+scripts/update-deps.sh     # pins the five submodules to the latest GitHub release tags, writes deps.lock
 scripts/build-deps.sh      # rebuilds the xcframeworks
 swift test                 # host tests (set GABRIEL_OFFLINE=1 to skip the live TLS test)
 xcodebuild test -scheme Gabriel-Package -destination 'platform=iOS Simulator,name=iPhone 17'
@@ -183,6 +189,8 @@ gab_task task = gab_client_start(client, &request, &callbacks);
   from `Content-Length`.
 - HTTP/2 when the server offers it: parallel requests to one host share one
   connection (up to 100 streams), so there are fewer TCP and TLS handshakes.
+- HTTP/3 with `.http3`: QUIC is tried first and TCP joins the race after
+  100-200 ms, so a network that blocks UDP still works.
 - Over HTTP/1.1, up to 6 connections per host in parallel (`maxConnectionsPerHost`).
 
 Measured against URLSession on a phone and in the simulator: [Benchmarks](Benchmarks/README.md).
@@ -193,11 +201,12 @@ Tests run against an in-process HTTP/HTTPS server (`Tests/GabrielTestSupport`)
 with a test CA in `Tests/CGabrielTests/Fixtures`, grouped like Alamofire's and
 AsyncHTTPClient's suites: requests, responses, redirects, streaming, errors and
 timeouts, cancellation and lifetimes, concurrency and connection reuse, TLS,
-HTTP/2. Over TLS the server can also speak HTTP/2 (nghttp2, ALPN "h2").
+HTTP/2 and HTTP/3. Over TLS the server can also speak HTTP/2 (nghttp2, ALPN "h2"),
+and HTTP/3 over QUIC on the same port number (ngtcp2 and nghttp3).
 
 ## License
 
-MIT, see [LICENSE](LICENSE). curl, OpenSSL and nghttp2 keep their own licenses: see
+MIT, see [LICENSE](LICENSE). curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 keep their own licenses: see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for their versions and full texts. Each
 release zip also carries its library's license as `<Name>.xcframework/LICENSE`.
 

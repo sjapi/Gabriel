@@ -12,6 +12,21 @@ fixes without breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- HTTP/3 over QUIC: `Gabriel.HTTPVersion.http3` (C: `GAB_HTTP_3`) tries QUIC
+  first and falls back to HTTP/2 or HTTP/1.1 over TCP when QUIC fails or gets
+  no answer within 100-200 ms. `.automatic` is unchanged and never uses QUIC.
+- ngtcp2 and nghttp3, built from pinned sources like the other libraries, as
+  the new `CNgtcp2` and `CNghttp3` xcframeworks. The CVE check covers them.
+
+### Changed
+
+- `Gabriel.HTTPVersion` has a new case, `.http3`: an exhaustive `switch` over
+  it no longer compiles without a `.http3` branch or a `default`.
+- `.http3` needs a release whose zips include `CNgtcp2` and `CNghttp3`. With the
+  0.1.0 zips it works like `.automatic` (HTTP/2), without an error.
+
 ## [0.1.0] - 2026-12-07
 
 First release.
