@@ -63,6 +63,7 @@ struct ts_server {
     SSL_CTX *h3_tls;
     pthread_t h3_thread;
     atomic_uint h3_accepted;
+    atomic_uint h3_resumed;        /* QUIC handshakes that resumed a TLS session */
     int h3_wake[2];                /* a worker writes a byte when it finishes */
     int h3_workers;                /* running jobs, guarded by lock */
     struct h3_job *h3_done;        /* finished jobs, guarded by lock */
@@ -1045,7 +1046,10 @@ static int h3_setup_http(h3_conn *h);
 
 static int h3_recv_tx_key(ngtcp2_conn *quic, ngtcp2_encryption_level level, void *user) {
     (void)quic;
-    return level == NGTCP2_ENCRYPTION_LEVEL_1RTT && h3_setup_http(user) != 0 ? NGTCP2_ERR_CALLBACK_FAILURE : 0;
+    if (level != NGTCP2_ENCRYPTION_LEVEL_1RTT) return 0;
+    h3_conn *h = user;
+    if (SSL_session_reused(h->ssl)) atomic_fetch_add(&h->server->h3_resumed, 1);
+    return h3_setup_http(h) != 0 ? NGTCP2_ERR_CALLBACK_FAILURE : 0;
 }
 
 static int h3_recv_stream_data(ngtcp2_conn *quic, uint32_t flags, int64_t stream_id, uint64_t offset,
@@ -1780,6 +1784,15 @@ ts_server *ts_server_start_http3(const char *cert_file, const char *key_file, bo
 }
 
 bool ts_server_http3_supported(void) { return TS_HTTP3; }
+
+uint32_t ts_server_h3_resumed(const ts_server *s) {
+#if TS_HTTP3
+    return atomic_load(&((ts_server *)s)->h3_resumed);
+#else
+    (void)s;
+    return 0;
+#endif
+}
 
 uint32_t ts_server_h3_connections(const ts_server *s) {
 #if TS_HTTP3

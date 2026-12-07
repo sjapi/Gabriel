@@ -56,6 +56,8 @@ bool ts_server_http3_supported(void);
 uint16_t ts_server_port(const ts_server *server);
 /* QUIC connections accepted so far. */
 uint32_t ts_server_h3_connections(const ts_server *server);
+/* QUIC connections whose TLS handshake resumed an earlier session. */
+uint32_t ts_server_h3_resumed(const ts_server *server);
 /* TCP connections accepted so far. */
 uint32_t ts_server_connections(const ts_server *server);
 /* TLS connections that resumed an earlier session. */

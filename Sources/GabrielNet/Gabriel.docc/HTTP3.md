@@ -64,7 +64,8 @@ in the repository.
   ``Gabriel/Configuration-swift.struct/maxConnectionsPerHost`` limits them as before.
 - **0-RTT** (sending a request inside the first handshake packet) is not used:
   such a request can be replayed by an attacker. TLS sessions are still
-  resumed, so a second connection to a host needs one round trip.
+  resumed: a second connection to a host skips sending and checking the
+  certificate, but its handshake still takes one round trip.
 - **Alt-Svc.** ``Gabriel/HTTPVersion/automatic`` never switches to HTTP/3 on
   its own, even when a server announces it in an `Alt-Svc` header.
 

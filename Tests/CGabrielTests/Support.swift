@@ -33,6 +33,7 @@ final class TestServer {
     var resumedSessions: UInt32 { ts_server_resumed_sessions(raw) }
     /// QUIC connections accepted.
     var h3Connections: UInt32 { ts_server_h3_connections(raw) }
+    var h3Resumed: UInt32 { ts_server_h3_resumed(raw) }
     /// Requests seen with this key by the counting routes (/flaky, /h2/refuse, ...).
     func hits(_ key: Int32) -> UInt32 { ts_server_hits(raw, key) }
 

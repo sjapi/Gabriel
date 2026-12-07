@@ -216,6 +216,17 @@ struct HTTP3Tests {
         #expect(server.h3Connections == 2)
     }
 
+    @Test func secondConnectionResumesTheTLSSession() {
+        let client = client()
+        _ = client.fetch(server.url("/h3/close-after"))
+        usleep(1_200_000)   // see serverClosingAnIdleConnection
+        let next = client.fetch(server.url("/get"))
+        #expect(next.error == GAB_OK && next.httpVersion == 30, "\(next.message)")
+        #expect(!next.metrics.reused_connection)
+        #expect(server.h3Connections == 2)
+        #expect(server.h3Resumed == 1)
+    }
+
     @Test func serverClosingMidRequest() {
         let client = client()
         _ = client.fetch(server.url("/get"))
