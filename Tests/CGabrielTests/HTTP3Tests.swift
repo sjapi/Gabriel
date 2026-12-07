@@ -254,6 +254,29 @@ struct HTTP3Tests {
         #expect(server.h3Connections >= 1, "QUIC was tried")
     }
 
+    // With QUIC unanswered (UDP dropped) or refused (nothing on the UDP port), a TLS failure
+    // on the TCP attempt is the answer: no wait for the connect timeout, and no "timeout" or
+    // "connect" that the Swift layer would retry.
+
+    @Test(arguments: [true, false]) func untrustedCertificateOnTCPFailsAtOnce(udpBlocked: Bool) {
+        let target = udpBlocked ? TestServer(http3: true) : TestServer(tls: true, http2: true)
+        let start = ContinuousClock.now
+        let r = Client(connectTimeout: 4, httpVersion: GAB_HTTP_3).fetch(target.url("/get"))   // the system store
+        let took = ContinuousClock.now - start
+        #expect(r.error == GAB_ERR_TLS, "\(r.message)")
+        #expect(took < .milliseconds(1500), "took \(took)")
+    }
+
+    @Test(arguments: [true, false]) func wrongPinOnTCPFailsAtOnce(udpBlocked: Bool) {
+        let target = udpBlocked ? TestServer(http3: true) : TestServer(tls: true, http2: true)
+        let wrong = "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        let start = ContinuousClock.now
+        let r = Client(caFile: ca, pin: wrong, connectTimeout: 4, httpVersion: GAB_HTTP_3).fetch(target.url("/get"))
+        let took = ContinuousClock.now - start
+        #expect(r.error == GAB_ERR_TLS, "\(r.message)")
+        #expect(took < .milliseconds(1500), "took \(took)")
+    }
+
     // MARK: other layers
 
     @Test func webSocketsStayOnHTTP1() {

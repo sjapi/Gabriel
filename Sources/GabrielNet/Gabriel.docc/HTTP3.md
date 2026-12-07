@@ -26,6 +26,12 @@ fails only when both fail. On a network that blocks UDP, a new connection
 therefore costs up to 200 ms more than with ``Gabriel/HTTPVersion/automatic``;
 requests that reuse the connection cost nothing extra.
 
+A certificate or public-key pin that is not trusted ends the request at once
+with ``Gabriel/Error/Kind-swift.enum/tls``, on whichever connection finds it
+first: it is the same server and certificate on both. Gabriel does not wait
+for the other attempt, and does not report the failure as a timeout or a
+connection error, which would be retried.
+
 The fallback is chosen again for every new connection; Gabriel does not
 remember that a network blocks UDP. Plain `http://` URLs and WebSockets
 always use HTTP/1.1.
