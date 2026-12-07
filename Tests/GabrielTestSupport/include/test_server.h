@@ -11,6 +11,7 @@
  *   /redirect/<n>      302 to /redirect/<n-1>, finally to /get
  *   /bytes/<n>         n bytes, byte i = (i * 31) % 251
  *   /delay/<ms>        waits, then "ok"
+ *   /barrier/<n>       waits until n requests are in /barrier at once, then "ok"; 504 after 20 s
  *   /hang              never answers (until the server stops)
  *   /stream/<n>        chunked: n chunks "chunk-<i>\n", 30 ms apart
  *   /gzip              gzip-encoded "hello gzip " x 100

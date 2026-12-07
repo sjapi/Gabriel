@@ -52,6 +52,8 @@ struct ts_server {
     atomic_int ws_open;            /* /ws connections currently open */
     pthread_mutex_t lock;
     pthread_cond_t idle;
+    pthread_cond_t barrier;        /* /barrier: signalled on every arrival */
+    unsigned barrier_arrived;      /* requests that reached /barrier, guarded by lock */
     int fds[MAX_CONNS];
     int active;
 
@@ -180,6 +182,7 @@ static const char *reason(int status) {
     case 400: return "Bad Request";
     case 404: return "Not Found";
     case 500: return "Internal Server Error";
+    case 504: return "Gateway Timeout";
     default: return "Status";
     }
 }
@@ -286,6 +289,20 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
     if (!strcmp(path, "/hang")) {   /* never answers; the request ends with the client or the server */
         while (sleep_ms(c->server, 1000)) {}
         return false;
+    }
+    if (sscanf(path, "/barrier/%d", &arg) == 1) {   /* proves that n requests are in flight together */
+        ts_server *s = c->server;
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += 20;
+        pthread_mutex_lock(&s->lock);
+        s->barrier_arrived++;
+        pthread_cond_broadcast(&s->barrier);
+        while (s->barrier_arrived < (unsigned)arg && !atomic_load(&s->stopping) &&
+               pthread_cond_timedwait(&s->barrier, &s->lock, &until) == 0) {}
+        bool reached = s->barrier_arrived >= (unsigned)arg;
+        pthread_mutex_unlock(&s->lock);
+        return respond_text(c, reached ? 200 : 504, reached ? "ok" : "barrier not reached", head);
     }
     if (sscanf(path, "/delay/%d", &arg) == 1) {
         if (!sleep_ms(c->server, arg)) return false;
@@ -1733,6 +1750,7 @@ static ts_server *server_start(const char *cert_file, const char *key_file, bool
     s->udp_fd = -1;
     pthread_mutex_init(&s->lock, NULL);
     pthread_cond_init(&s->idle, NULL);
+    pthread_cond_init(&s->barrier, NULL);
 
     if (cert_file && key_file) {
         s->tls = SSL_CTX_new(TLS_server_method());
@@ -1818,6 +1836,9 @@ uint32_t ts_server_hits(const ts_server *s, int key) {
 void ts_server_stop(ts_server *s) {
     if (!s) return;
     atomic_store(&s->stopping, true);
+    pthread_mutex_lock(&s->lock);
+    pthread_cond_broadcast(&s->barrier);   /* /barrier requests give up */
+    pthread_mutex_unlock(&s->lock);
 #if TS_HTTP3
     h3_stop(s);
 #endif
@@ -1831,5 +1852,6 @@ void ts_server_stop(ts_server *s) {
     if (s->tls) SSL_CTX_free(s->tls);
     pthread_mutex_destroy(&s->lock);
     pthread_cond_destroy(&s->idle);
+    pthread_cond_destroy(&s->barrier);
     free(s);
 }

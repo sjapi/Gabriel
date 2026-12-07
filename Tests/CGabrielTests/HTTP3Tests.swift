@@ -150,10 +150,12 @@ struct HTTP3Tests {
     @Test func streamsRunConcurrently() {
         let client = client()
         _ = client.fetch(server.url("/get"))   // open the connection first
-        let start = Date()
-        let recorders = (0..<5).map { _ in client.start(server.url("/delay/300")) }
-        for r in recorders { #expect(r.wait() && r.error == GAB_OK && r.httpVersion == 30) }
-        #expect(Date().timeIntervalSince(start) < 1.2, "five 300 ms requests overlap on one connection")
+        // each answers only once all five are at the server together: no clock involved
+        let recorders = (0..<5).map { _ in client.start(server.url("/barrier/5")) }
+        for r in recorders {
+            #expect(r.wait(30) && r.error == GAB_OK && r.httpVersion == 30, "\(r.message)")
+            #expect(r.status == 200, "five requests in flight at once on one connection")
+        }
         #expect(server.h3Connections == 1)
     }
 
