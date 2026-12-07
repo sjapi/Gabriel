@@ -53,10 +53,11 @@ import Testing
 
     @Test func cancelledDownloadDoesNotStallTheConnection() {
         let client = Client(caFile: ca)
-        let big = client.start(server.url("/bytes/20000000"), timeout: 30)
+        // the body never ends, so the stream is still open, with data in flight, when it is cancelled
+        let big = client.start(server.url("/h2/hold-body/20000000"), timeout: 30)
         let deadline = Date().addingTimeInterval(5)
         while big.chunks == 0 && Date() < deadline { usleep(1000) }
-        gab_client_cancel(client.raw, big.task)
+        #expect(gab_client_cancel(client.raw, big.task))
         #expect(big.wait() && big.error == GAB_ERR_CANCELLED)
         // the unread data of the cancelled stream must not use up the connection's window
         let next = client.fetch(server.url("/bytes/300000"))

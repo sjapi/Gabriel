@@ -604,6 +604,8 @@ static void serve(conn *c) {
  *                              below this stream (so it was not processed); then 200 "attempt <i>"
  *   /h2/goaway-after           200 "ok", then GOAWAY NO_ERROR naming this stream as the last
  *   /h2/reset-body             headers and 20000 of 100000 body bytes, then RST_STREAM INTERNAL_ERROR
+ *   /h2/hold-body/<n>          headers and the n bytes of /bytes/<n>, then the stream stays open
+ *                              without more data until the client resets it
  *   /h2/big-header/<n>         200 with an X-Big header of n 'a' characters
  */
 
@@ -612,6 +614,7 @@ typedef struct h2_stream {
     char *headers, *body, *out;    /* request header lines, request body, response body */
     size_t headers_len, headers_cap, body_len, body_cap, out_len, out_cap, sent;
     size_t reset_at;               /* nonzero: reset the stream after this many body bytes */
+    bool hold;                     /* keep the stream open after the body instead of ending it */
 } h2_stream;
 
 /* A stream's request, handled by a worker thread. */
@@ -696,10 +699,11 @@ static nghttp2_ssize h2_read_body(nghttp2_session *session, int32_t stream_id, u
     h2_stream *st = source->ptr;
     size_t end = st->reset_at ? st->reset_at : st->out_len;
     if (st->sent == end && st->reset_at) return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE; /* RST_STREAM INTERNAL_ERROR */
+    if (st->sent == end && st->hold) return NGHTTP2_ERR_DEFERRED; /* never resumed */
     size_t n = end - st->sent < length ? end - st->sent : length;
     memcpy(buf, st->out + st->sent, n);
     st->sent += n;
-    if (st->sent == st->out_len) *flags |= NGHTTP2_DATA_FLAG_EOF;
+    if (st->sent == st->out_len && !st->hold) *flags |= NGHTTP2_DATA_FLAG_EOF;
     return (nghttp2_ssize)n;
 }
 
@@ -838,6 +842,16 @@ static bool h2_special(h2_conn *h, int32_t id, h2_stream *st) {
             append(&st->out, &st->out_len, &st->out_cap, &b, 1);
         }
         st->reset_at = 20000;
+        nghttp2_nv status = {(uint8_t *)":status", (uint8_t *)"200", 7, 3, NGHTTP2_NV_FLAG_NONE};
+        nghttp2_data_provider2 provider = {.source.ptr = st, .read_callback = h2_read_body};
+        nghttp2_submit_response2(session, id, &status, 1, &provider);
+        return true;
+    }
+    if (sscanf(st->path, "/h2/hold-body/%d", &arg) == 1 && arg > 0) {
+        st->out = malloc((size_t)arg);
+        for (int i = 0; i < arg; i++) st->out[i] = (char)((i * 31) % 251);
+        st->out_len = st->out_cap = (size_t)arg;
+        st->hold = true;
         nghttp2_nv status = {(uint8_t *)":status", (uint8_t *)"200", 7, 3, NGHTTP2_NV_FLAG_NONE};
         nghttp2_data_provider2 provider = {.source.ptr = st, .read_callback = h2_read_body};
         nghttp2_submit_response2(session, id, &status, 1, &provider);
