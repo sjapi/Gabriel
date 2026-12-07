@@ -955,7 +955,7 @@ static void serve_h2(conn *c) {
  * Routes only for HTTP/3, answered on the QUIC thread:
  *   /h3/reset         resets the stream (H3_INTERNAL_ERROR), no response
  *   /h3/close         closes the whole connection at once (CONNECTION_CLOSE), no response
- *   /h3/close-after   200 "ok", then closes the connection once the response is acknowledged
+ *   /h3/close-after   200 "ok", then closes the connection 100 ms after the response is acknowledged
  *
  * With blackhole, the UDP socket reads and drops every packet, like a network
  * that blocks QUIC. */
@@ -987,6 +987,7 @@ typedef struct h3_conn {
     struct sockaddr_in remote;
     h3_stream *streams;
     bool close;                    /* send CONNECTION_CLOSE and drop it */
+    ngtcp2_tstamp close_at;        /* /h3/close-after: set close then; 0: never */
     bool dead;                     /* drop it */
 } h3_conn;
 
@@ -1264,7 +1265,8 @@ static int h3_http_stream_close(nghttp3_conn *http, int64_t stream_id, uint64_t 
         if ((*p)->id == stream_id) {
             h3_stream *st = *p;
             *p = st->next;
-            if (st->close_after) h->close = true;
+            /* a little later, so the client has finished the transfer and the connection is idle */
+            if (st->close_after) h->close_at = h3_now() + 100 * NGTCP2_MILLISECONDS;
             h3_stream_free(st);
             break;
         }
@@ -1544,6 +1546,7 @@ static void *h3_main(void *arg) {
             h3_conn *h = *p;
             if (!h->dead && ngtcp2_conn_get_expiry(h->quic) <= now && ngtcp2_conn_handle_expiry(h->quic, now) != 0)
                 h->dead = true;
+            if (h->close_at && h->close_at <= now) h->close = true;
             if (!h->dead && h->close) h3_close(s, h);
             if (!h->dead && !h3_flush(s, h)) h3_close(s, h);
             if (h->dead) {
@@ -1553,6 +1556,7 @@ static void *h3_main(void *arg) {
             }
             ngtcp2_tstamp expiry = ngtcp2_conn_get_expiry(h->quic);
             if (expiry < next) next = expiry;
+            if (h->close_at && h->close_at < next) next = h->close_at;
             p = &h->next;
         }
         int timeout = next <= now ? 0 : (int)((next - now) / NGTCP2_MILLISECONDS) + 1;

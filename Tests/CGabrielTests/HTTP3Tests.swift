@@ -149,7 +149,7 @@ struct HTTP3Tests {
 
     @Test func streamsRunConcurrently() {
         let client = client()
-        client.fetch(server.url("/get"))   // open the connection first
+        _ = client.fetch(server.url("/get"))   // open the connection first
         let start = Date()
         let recorders = (0..<5).map { _ in client.start(server.url("/delay/300")) }
         for r in recorders { #expect(r.wait() && r.error == GAB_OK && r.httpVersion == 30) }
@@ -169,7 +169,7 @@ struct HTTP3Tests {
 
     @Test func cancellingOneStreamLeavesTheOthers() {
         let client = client()
-        client.fetch(server.url("/get"))
+        _ = client.fetch(server.url("/get"))
         let hanging = client.start(server.url("/hang"), timeout: 30)
         let others = (0..<3).map { _ in client.start(server.url("/delay/200")) }
         usleep(50_000)
@@ -192,7 +192,7 @@ struct HTTP3Tests {
 
     @Test func streamResetFailsOnlyThatRequest() {
         let client = client()
-        client.fetch(server.url("/get"))
+        _ = client.fetch(server.url("/get"))
         let other = client.start(server.url("/delay/200"))
         let reset = client.fetch(server.url("/h3/reset"))
         #expect(reset.error != GAB_OK)
@@ -209,7 +209,7 @@ struct HTTP3Tests {
         #expect(r.error == GAB_OK && r.text == "ok" && r.httpVersion == 30)
         // curl looks at an idle connection's incoming packets at most once a second
         // before reusing it; a request that races the close fails like over TCP
-        usleep(1_100_000)
+        usleep(1_200_000)
         let next = client.fetch(server.url("/get"))
         #expect(next.error == GAB_OK, "\(next.message)")
         #expect(next.httpVersion == 30)
@@ -219,7 +219,7 @@ struct HTTP3Tests {
 
     @Test func serverClosingMidRequest() {
         let client = client()
-        client.fetch(server.url("/get"))
+        _ = client.fetch(server.url("/get"))
         let waiting = client.start(server.url("/delay/1000"))
         let closed = client.fetch(server.url("/h3/close"))
         #expect(closed.error != GAB_OK)
