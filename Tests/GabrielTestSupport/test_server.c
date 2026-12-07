@@ -1116,6 +1116,7 @@ static int h3_begin_headers(nghttp3_conn *http, int64_t stream_id, void *user, v
     (void)stream_user;
     h3_conn *h = user;
     h3_stream *st = calloc(1, sizeof *st);
+    if (!st) return NGHTTP3_ERR_CALLBACK_FAILURE;
     st->id = stream_id;
     append(&st->headers, &st->headers_len, &st->headers_cap, "", 0);
     st->next = h->streams;
@@ -1182,7 +1183,8 @@ static void h3_respond(h3_conn *h, h3_stream *st, const char *raw, size_t raw_le
         nva[i + 1] = (nghttp3_nv){(uint8_t *)r.names[i], (uint8_t *)r.values[i], strlen(r.names[i]),
                                   r.value_lens[i], NGHTTP3_NV_FLAG_NONE};
     nghttp3_data_reader reader = {.read_data = h3_read_body};
-    nghttp3_conn_submit_response(h->http, st->id, nva, r.count + 1, st->out_len ? &reader : NULL);
+    if (nghttp3_conn_submit_response(h->http, st->id, nva, r.count + 1, st->out_len ? &reader : NULL) != 0)
+        ngtcp2_conn_shutdown_stream(h->quic, 0, st->id, NGHTTP3_H3_INTERNAL_ERROR);
 }
 
 static void *h3_worker(void *arg) {
@@ -1231,6 +1233,7 @@ static int h3_end_stream(nghttp3_conn *http, int64_t stream_id, void *user, void
     }
     ts_server *s = h->server;
     h3_job *job = calloc(1, sizeof *job);
+    if (!job) return NGHTTP3_ERR_CALLBACK_FAILURE;
     job->server = s;
     job->serial = h->serial;
     job->stream_id = stream_id;
@@ -1429,6 +1432,7 @@ static h3_conn *h3_accept(ts_server *s, const uint8_t *data, size_t len, const s
     ngtcp2_pkt_hd hd;
     if (ngtcp2_accept(&hd, data, len) != 0) return NULL;
     h3_conn *h = calloc(1, sizeof *h);
+    if (!h) return NULL;
     h->server = s;
     h->serial = ++s->h3_serial;
     h->remote = *remote;
