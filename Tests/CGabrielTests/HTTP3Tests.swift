@@ -185,10 +185,14 @@ struct HTTP3Tests {
 
     @Test func timeoutEndsOnlyThatStream() {
         let client = client()
+        // open the connection first: a timeout during a slow handshake would end the
+        // connection too, and this test is about a stream
+        _ = client.fetch(server.url("/get"))
         let slow = client.fetch(server.url("/hang"), timeout: 0.3)
         #expect(slow.error == GAB_ERR_TIMEOUT)
         let after = client.fetch(server.url("/get"))
         #expect(after.error == GAB_OK && after.httpVersion == 30)
+        #expect(after.metrics.reused_connection)
         #expect(server.h3Connections == 1)
     }
 
