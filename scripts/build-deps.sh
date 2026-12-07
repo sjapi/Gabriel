@@ -17,6 +17,24 @@ IOS_MIN=17.0
 MACOS_MIN=14.0
 JOBS=$(sysctl -n hw.ncpu)
 
+# The libraries are built for size: -Os (MinSizeRel in cmake) instead of -O3, and
+# without the parts that Gabriel does not use. OpenSSL keeps TLS 1.2 and 1.3,
+# X.509, RSA, ECDSA, Ed25519, DH, AES, ChaCha20-Poly1305, SHA-1/2/3 and ML-KEM.
+# no-quic only removes OpenSSL's own QUIC stack: ngtcp2 needs the QUIC TLS API, which stays.
+OPENSSL_OFF="
+no-sm2 no-sm3 no-sm4
+no-aria no-bf no-blake2 no-camellia no-cast no-des no-idea no-md4 no-mdc2 no-rc2 no-rc4
+no-rmd160 no-seed no-siphash no-whirlpool no-gost no-ocb no-siv
+no-dtls no-tls1 no-tls1_1 no-comp no-srp no-psk no-nextprotoneg no-srtp
+no-ocsp no-cms no-ts no-ct no-cmp no-http no-rfc3779 no-ui-console
+no-ml-dsa no-slh-dsa no-dsa no-ec2m
+no-argon2 no-scrypt no-sshkdf no-sskdf no-x942kdf no-x963kdf no-kbkdf no-krb5kdf
+no-ikev2kdf no-pvkkdf no-snmpkdf no-srtpkdf
+no-ech no-ssl-trace no-unstable-qlog no-thread-pool no-default-thread-pool
+no-secure-memory no-multiblock no-integrity-only-ciphers no-autoload-config
+no-legacy no-deprecated no-quic
+"
+
 command -v cmake >/dev/null || { echo "cmake is required: brew install cmake" >&2; exit 1; }
 for lib in curl openssl nghttp2 ngtcp2 nghttp3; do
     [ -n "$(ls -A "$ROOT/Vendor/$lib" 2>/dev/null)" ] ||
@@ -58,9 +76,11 @@ build_openssl() { # slice target sdk minflag (sdk is implied by the xcrun target
     rm -rf "$dir" && mkdir -p "$dir"
     (
         cd "$dir"
-        # extra compiler flags after the target come last, so our minimum OS wins
-        perl "$ROOT/Vendor/openssl/Configure" "$2" "$4" --prefix="$prefix" --libdir=lib \
-            no-shared no-tests no-apps no-docs no-module no-dso >/dev/null
+        # CFLAGS replaces the target's -O3 and comes after the target's own flags, so our
+        # minimum OS wins (Configure refuses a loose compiler flag next to CFLAGS=)
+        # shellcheck disable=SC2086
+        perl "$ROOT/Vendor/openssl/Configure" "$2" --prefix="$prefix" --libdir=lib \
+            no-shared no-tests no-apps no-docs no-module no-dso $OPENSSL_OFF CFLAGS="-Os $4" >/dev/null
         make -j"$JOBS" build_libs >/dev/null
         make install_dev >/dev/null
     )
@@ -71,7 +91,7 @@ build_nghttp2() { # slice sdk minversion system arch
     [ -f "$prefix/lib/libnghttp2.a" ] && return
     dir=$WORK/$1/nghttp2-build
     rm -rf "$dir"
-    cmake -S "$ROOT/Vendor/nghttp2" -B "$dir" -DCMAKE_BUILD_TYPE=Release \
+    cmake -S "$ROOT/Vendor/nghttp2" -B "$dir" -DCMAKE_BUILD_TYPE=MinSizeRel \
         -DCMAKE_SYSTEM_NAME="$4" -DCMAKE_OSX_SYSROOT="$2" -DCMAKE_OSX_ARCHITECTURES="$5" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$3" -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
         -DENABLE_LIB_ONLY=ON -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_TESTING=OFF \
@@ -85,7 +105,7 @@ build_nghttp3() { # slice sdk minversion system arch
     [ -f "$prefix/lib/libnghttp3.a" ] && return
     dir=$WORK/$1/nghttp3-build
     rm -rf "$dir"
-    cmake -S "$ROOT/Vendor/nghttp3" -B "$dir" -DCMAKE_BUILD_TYPE=Release \
+    cmake -S "$ROOT/Vendor/nghttp3" -B "$dir" -DCMAKE_BUILD_TYPE=MinSizeRel \
         -DCMAKE_SYSTEM_NAME="$4" -DCMAKE_OSX_SYSROOT="$2" -DCMAKE_OSX_ARCHITECTURES="$5" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$3" -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
         -DENABLE_LIB_ONLY=ON -DENABLE_SHARED_LIB=OFF -DENABLE_STATIC_LIB=ON -DBUILD_TESTING=OFF >/dev/null
@@ -99,7 +119,7 @@ build_ngtcp2() { # slice sdk minversion system arch
     [ -f "$prefix/lib/libngtcp2_crypto_ossl.a" ] && return
     dir=$WORK/$1/ngtcp2-build
     rm -rf "$dir"
-    cmake -S "$ROOT/Vendor/ngtcp2" -B "$dir" -DCMAKE_BUILD_TYPE=Release \
+    cmake -S "$ROOT/Vendor/ngtcp2" -B "$dir" -DCMAKE_BUILD_TYPE=MinSizeRel \
         -DCMAKE_SYSTEM_NAME="$4" -DCMAKE_OSX_SYSROOT="$2" -DCMAKE_OSX_ARCHITECTURES="$5" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$3" -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
         -DENABLE_LIB_ONLY=ON -DENABLE_SHARED_LIB=OFF -DENABLE_STATIC_LIB=ON -DBUILD_TESTING=OFF \
@@ -117,7 +137,7 @@ build_curl() { # slice sdk minversion system arch
     [ -f "$prefix/lib/libcurl.a" ] && return
     dir=$WORK/$1/curl-build
     rm -rf "$dir"
-    cmake -S "$ROOT/Vendor/curl" -B "$dir" -DCMAKE_BUILD_TYPE=Release \
+    cmake -S "$ROOT/Vendor/curl" -B "$dir" -DCMAKE_BUILD_TYPE=MinSizeRel \
         -DCMAKE_SYSTEM_NAME="$4" -DCMAKE_OSX_SYSROOT="$2" -DCMAKE_OSX_ARCHITECTURES="$5" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$3" -DCMAKE_INSTALL_PREFIX="$prefix" \
         -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
@@ -142,7 +162,14 @@ build_curl() { # slice sdk minversion system arch
         -DCURL_DISABLE_IMAP=ON -DCURL_DISABLE_IPFS=ON -DCURL_DISABLE_LDAP=ON -DCURL_DISABLE_LDAPS=ON \
         -DCURL_DISABLE_MQTT=ON -DCURL_DISABLE_POP3=ON -DCURL_DISABLE_RTSP=ON -DCURL_DISABLE_SMTP=ON \
         -DCURL_DISABLE_TELNET=ON -DCURL_DISABLE_TFTP=ON -DCURL_DISABLE_NETRC=ON \
-        -DCURL_DISABLE_KERBEROS_AUTH=ON -DCURL_DISABLE_NEGOTIATE_AUTH=ON >/dev/null
+        -DCURL_DISABLE_KERBEROS_AUTH=ON -DCURL_DISABLE_NEGOTIATE_AUTH=ON \
+        -DCURL_DISABLE_BASIC_AUTH=ON -DCURL_DISABLE_BEARER_AUTH=ON -DCURL_DISABLE_DIGEST_AUTH=ON \
+        -DCURL_DISABLE_AWS=ON -DCURL_DISABLE_COOKIES=ON -DCURL_DISABLE_PROXY=ON \
+        -DCURL_DISABLE_ALTSVC=ON -DCURL_DISABLE_HSTS=ON -DCURL_DISABLE_DOH=ON -DCURL_DISABLE_MIME=ON \
+        -DCURL_DISABLE_FORM_API=ON -DCURL_DISABLE_GETOPTIONS=ON -DCURL_DISABLE_HEADERS_API=ON \
+        -DCURL_DISABLE_PROGRESS_METER=ON -DCURL_DISABLE_LIBCURL_OPTION=ON -DCURL_DISABLE_PARSEDATE=ON \
+        -DCURL_DISABLE_SHUFFLE_DNS=ON -DCURL_DISABLE_BINDLOCAL=ON -DCURL_DISABLE_SHA512_256=ON \
+        -DENABLE_UNIX_SOCKETS=OFF >/dev/null
     # curl quietly turns HTTP/2 off when it cannot find nghttp2
     grep -q '^#define USE_NGHTTP2 1' "$dir/lib/curl_config.h" || { echo "curl: nghttp2 not found" >&2; exit 1; }
     # HTTP/3: ngtcp2 + nghttp3 on OpenSSL's QUIC API (Gabriel's .http3)
