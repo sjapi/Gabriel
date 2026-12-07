@@ -64,6 +64,10 @@ public final class Gabriel: @unchecked Sendable {
         /// fallback: TCP starts when QUIC fails or gets no answer within 100 ms,
         /// and the first connection to finish its handshake wins. Plain
         /// `http://` URLs use HTTP/1.1. See <doc:HTTP3>.
+        ///
+        /// Needs the `CNgtcp2` and `CNghttp3` libraries. The 0.1.0 release zips
+        /// do not have them: until a release that does, `.http3` quietly works
+        /// like `.automatic`.
         case http3
     }
 

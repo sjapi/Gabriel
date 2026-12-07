@@ -769,9 +769,11 @@ static void configure(gab_client *c, transfer *t) {
     if (c->http_version == GAB_HTTP_1_1) {
         curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
     } else {
-        /* HTTP/3: QUIC first, TCP (HTTP/2 or 1.1) as curl's fallback race */
-        curl_easy_setopt(e, CURLOPT_HTTP_VERSION,
-                         (long)(c->http_version == GAB_HTTP_3 ? CURL_HTTP_VERSION_3 : CURL_HTTP_VERSION_2TLS));
+        /* HTTP/3: QUIC first, TCP (HTTP/2 or 1.1) as curl's fallback race. A curl built
+           without ngtcp2 and nghttp3 refuses it: then GAB_HTTP_AUTOMATIC, as documented */
+        if (c->http_version != GAB_HTTP_3 ||
+            curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_3) != CURLE_OK)
+            curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
         /* wait for a connection still in its handshake: if it turns out to be
            HTTP/2 or HTTP/3, parallel requests share it instead of opening more */
         curl_easy_setopt(e, CURLOPT_PIPEWAIT, 1L);

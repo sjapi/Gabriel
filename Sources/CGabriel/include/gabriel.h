@@ -69,7 +69,9 @@ typedef enum gab_http_version {
     GAB_HTTP_3 = 2,                 /**< HTTP/3 over QUIC (UDP) for https://, raced against GAB_HTTP_AUTOMATIC
                                          over TCP: TCP starts when QUIC fails or has no answer within 100 ms,
                                          and the first to connect wins; a certificate or pin that is not
-                                         trusted ends the request at once with GAB_ERR_TLS; http:// uses HTTP/1.1 */
+                                         trusted ends the request at once with GAB_ERR_TLS; http:// uses HTTP/1.1.
+                                         Built without ngtcp2 and nghttp3 (gab_version names neither),
+                                         this is GAB_HTTP_AUTOMATIC */
 } gab_http_version;
 
 /** Client settings. Start from gab_config_default(). */

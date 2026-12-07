@@ -63,7 +63,9 @@ networking stack, so it gets none of the system's networking policy:
   the system trust store through SecTrust, or a CA file, plus optional pinning.
 - **HTTP/3** is used only with `httpVersion = .http3` (QUIC first, HTTP/2 over
   TCP as the fallback). URLSession also discovers it through `Alt-Svc` headers
-  and DNS HTTPS records; Gabriel does not.
+  and DNS HTTPS records; Gabriel does not. It needs the `CNgtcp2` and `CNghttp3`
+  xcframeworks, which the 0.1.0 release does not have: until a release that
+  includes them, `.http3` falls back to HTTP/2 without an error.
 - **App size.** curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 are linked statically.
   The static archives are about 13 MB per architecture before linking; linked
   into an iOS app they add about 5.4 MB (2.7 MB compressed). Check the size of

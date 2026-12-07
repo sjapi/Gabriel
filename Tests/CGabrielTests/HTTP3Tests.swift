@@ -312,3 +312,16 @@ struct HTTP3Tests {
         #expect(r.text.contains("http=http/3"))
     }
 }
+
+/// A build without ngtcp2 and nghttp3 (the 0.1.0 release zips, GABRIEL_LOCAL_DEPS=0):
+/// GAB_HTTP_3 falls back to GAB_HTTP_AUTOMATIC.
+@Suite(.enabled(if: !ts_server_http3_supported(), "built with ngtcp2 and nghttp3"))
+struct HTTP3UnavailableTests {
+    @Test func http3FallsBackToHTTP2() {
+        let server = TestServer(tls: true, http2: true)
+        let r = Client(caFile: Resources.path("test-ca.pem"), httpVersion: GAB_HTTP_3).fetch(server.url("/get"))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.httpVersion == 20)
+        #expect(!String(cString: gab_version()).contains("ngtcp2/"))
+    }
+}
