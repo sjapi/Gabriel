@@ -150,10 +150,12 @@ struct HTTP3Tests {
     @Test func streamsRunConcurrently() {
         let client = client()
         _ = client.fetch(server.url("/get"))   // open the connection first
-        let start = Date()
-        let recorders = (0..<5).map { _ in client.start(server.url("/delay/300")) }
-        for r in recorders { #expect(r.wait() && r.error == GAB_OK && r.httpVersion == 30) }
-        #expect(Date().timeIntervalSince(start) < 1.2, "five 300 ms requests overlap on one connection")
+        // each answers only once all five are at the server together: no clock involved
+        let recorders = (0..<5).map { _ in client.start(server.url("/barrier/5")) }
+        for r in recorders {
+            #expect(r.wait(30) && r.error == GAB_OK && r.httpVersion == 30, "\(r.message)")
+            #expect(r.status == 200, "five requests in flight at once on one connection")
+        }
         #expect(server.h3Connections == 1)
     }
 
@@ -183,10 +185,14 @@ struct HTTP3Tests {
 
     @Test func timeoutEndsOnlyThatStream() {
         let client = client()
+        // open the connection first: a timeout during a slow handshake would end the
+        // connection too, and this test is about a stream
+        _ = client.fetch(server.url("/get"))
         let slow = client.fetch(server.url("/hang"), timeout: 0.3)
         #expect(slow.error == GAB_ERR_TIMEOUT)
         let after = client.fetch(server.url("/get"))
         #expect(after.error == GAB_OK && after.httpVersion == 30)
+        #expect(after.metrics.reused_connection)
         #expect(server.h3Connections == 1)
     }
 
@@ -268,25 +274,39 @@ struct HTTP3Tests {
 
     // With QUIC unanswered (UDP dropped) or refused (nothing on the UDP port), a TLS failure
     // on the TCP attempt is the answer: no wait for the connect timeout, and no "timeout" or
-    // "connect" that the Swift layer would retry.
+    // "connect" that the Swift layer would retry. The connect timeout is long, so that a
+    // stalled CI runner cannot reach it.
 
     @Test(arguments: [true, false]) func untrustedCertificateOnTCPFailsAtOnce(udpBlocked: Bool) {
         let target = udpBlocked ? TestServer(http3: true) : TestServer(tls: true, http2: true)
         let start = ContinuousClock.now
-        let r = Client(connectTimeout: 4, httpVersion: GAB_HTTP_3).fetch(target.url("/get"))   // the system store
+        let r = Client(connectTimeout: 60, httpVersion: GAB_HTTP_3).fetch(target.url("/get"))   // the system store
         let took = ContinuousClock.now - start
         #expect(r.error == GAB_ERR_TLS, "\(r.message)")
-        #expect(took < .milliseconds(1500), "took \(took)")
+        #expect(took < .seconds(20), "took \(took): waited for the connect timeout")
+    }
+
+    // QUIC is refused (ICMP) only after TCP has started, and TCP's TLS handshake is slow:
+    // the QUIC failure is reported first, the untrusted certificate or pin after it.
+    @Test(arguments: [false, true]) func trustFailureAfterQUICWasRefused(wrongPin: Bool) {
+        let target = TestServer(http3: true)   // UDP dropped, then closed
+        target.refuseQUIC(afterMilliseconds: 300)
+        target.delayTLS(milliseconds: 1500)
+        let client = wrongPin
+            ? Client(caFile: ca, pin: "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", connectTimeout: 60, httpVersion: GAB_HTTP_3)
+            : Client(connectTimeout: 60, httpVersion: GAB_HTTP_3)   // the system store
+        let r = client.fetch(target.url("/get"))
+        #expect(r.error == GAB_ERR_TLS, "\(r.message)")
     }
 
     @Test(arguments: [true, false]) func wrongPinOnTCPFailsAtOnce(udpBlocked: Bool) {
         let target = udpBlocked ? TestServer(http3: true) : TestServer(tls: true, http2: true)
         let wrong = "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         let start = ContinuousClock.now
-        let r = Client(caFile: ca, pin: wrong, connectTimeout: 4, httpVersion: GAB_HTTP_3).fetch(target.url("/get"))
+        let r = Client(caFile: ca, pin: wrong, connectTimeout: 60, httpVersion: GAB_HTTP_3).fetch(target.url("/get"))
         let took = ContinuousClock.now - start
         #expect(r.error == GAB_ERR_TLS, "\(r.message)")
-        #expect(took < .milliseconds(1500), "took \(took)")
+        #expect(took < .seconds(20), "took \(took): waited for the connect timeout")
     }
 
     // MARK: other layers

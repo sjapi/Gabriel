@@ -101,6 +101,7 @@ typedef struct transfer {
     bool response_delivered;
     uint64_t bytes_received;
     char error[CURL_ERROR_SIZE];
+    char trust_failure[CURL_ERROR_SIZE]; /* GAB_HTTP_3: an attempt failed on an untrusted certificate or pin */
     ws_socket *ws;                  /* non-NULL for a WebSocket */
 } transfer;
 
@@ -193,14 +194,19 @@ const char *gab_error_name(gab_error error) {
     return "unknown";
 }
 
-/* curl's messages for a certificate or a pin that is not trusted (vtls/openssl.c, vtls/apple.c) */
+/* curl's failure messages (failf) for a certificate or a pin that is not trusted, in
+   vtls/openssl.c and vtls/apple.c. Exact beginnings: on_debug also sees curl's info lines,
+   such as "SSL certificate verified via OpenSSL." */
 static bool is_trust_failure(const char *message) {
     static const char *const prefixes[] = {
-        "SSL certificate ",               /* problem, verification failed, OpenSSL verify result, revocation */
+        "SSL certificate problem: ",
+        "SSL certificate verification failed",
+        "SSL certificate OpenSSL verify result: ",
+        "SSL certificate revocation reason: ",
         "SSL: public key does not match pinned public key",
-        "SSL: no alternative certificate subject name",
-        "SSL: certificate subject name",
-        "SSL: unable to obtain common name",
+        "SSL: no alternative certificate subject name matches",
+        "SSL: certificate subject name '",
+        "SSL: unable to obtain common name from peer certificate",
         "SSL: Certificate issuer check failed",
         "Apple SecTrust verification failed",
     };
@@ -731,6 +737,23 @@ static int ws_on_socket(void *user, curl_socket_t fd, curlsocktype purpose) {
     return CURL_SOCKOPT_OK;
 }
 
+/* GAB_HTTP_3 only: every message curl writes for the transfer, to see each connection
+   attempt's failure. The error buffer is not enough: it keeps only the first failure, and
+   curl clears it when the TCP attempt starts, so the QUIC attempt's failure (refused,
+   send error) can hide the TCP attempt's certificate failure, or the other way round. */
+static int on_debug(CURL *easy, curl_infotype type, char *data, size_t size, void *user) {
+    (void)easy;
+    transfer *t = user;
+    if (type != CURLINFO_TEXT || t->response_delivered || t->trust_failure[0]) return 0;
+    size_t n = size < CURL_ERROR_SIZE - 1 ? size : CURL_ERROR_SIZE - 1;
+    char line[CURL_ERROR_SIZE];
+    memcpy(line, data, n);
+    while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) n--;
+    line[n] = '\0';
+    if (is_trust_failure(line)) memcpy(t->trust_failure, line, n + 1);
+    return 0;
+}
+
 static void configure(gab_client *c, transfer *t) {
     CURL *e = t->easy = curl_easy_init();
     curl_easy_setopt(e, CURLOPT_PRIVATE, t);
@@ -771,6 +794,11 @@ static void configure(gab_client *c, transfer *t) {
     } else {
         /* HTTP/3: QUIC first, TCP (HTTP/2 or 1.1) as curl's fallback race. A curl built
            without ngtcp2 and nghttp3 refuses it: then GAB_HTTP_AUTOMATIC, as documented */
+        if (c->http_version == GAB_HTTP_3) {
+            curl_easy_setopt(e, CURLOPT_DEBUGFUNCTION, on_debug);
+            curl_easy_setopt(e, CURLOPT_DEBUGDATA, t);
+            curl_easy_setopt(e, CURLOPT_VERBOSE, 1L); /* on_debug gets messages only with it */
+        }
         if (c->http_version != GAB_HTTP_3 ||
             curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_3) != CURLE_OK)
             curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
@@ -1017,23 +1045,22 @@ static void *network_main(void *arg) {
                 if (t->ws) {
                     ws_complete(c, t, result);
                 } else {
-                    gab_error error = map_error(result);
-                    /* with GAB_HTTP_3 curl returns the QUIC attempt's error when both attempts
-                       failed; a TCP attempt that failed on trust says more */
-                    if ((error == GAB_ERR_TIMEOUT || error == GAB_ERR_CONNECT) && is_trust_failure(t->error))
-                        error = GAB_ERR_TLS;
-                    finish(c, t, error, result == CURLE_OK ? "" : (t->error[0] ? t->error : curl_easy_strerror(result)));
+                    /* with GAB_HTTP_3 curl returns the QUIC attempt's error (timeout, refused,
+                       send error) when both attempts failed; one that failed on trust says more */
+                    if (result != CURLE_OK && !t->response_delivered && t->trust_failure[0])
+                        finish(c, t, GAB_ERR_TLS, t->trust_failure);
+                    else
+                        finish(c, t, map_error(result), result == CURLE_OK ? "" : (t->error[0] ? t->error : curl_easy_strerror(result)));
                 }
             }
         }
         /* GAB_HTTP_3: curl keeps racing QUIC after the TCP attempt failed, until QUIC fails
            too or the connect timeout ends it. A certificate or pin that is not trusted fails
-           on QUIC as well (same host, same certificate), so end the request now. curl writes
-           the first failure of any attempt into the error buffer. */
+           on QUIC as well (same host, same certificate), so end the request now. */
         if (c->http_version == GAB_HTTP_3) {
             for (transfer *t = c->running, *next; t; t = next) {
                 next = t->next;
-                if (!t->ws && !t->response_delivered && is_trust_failure(t->error)) finish(c, t, GAB_ERR_TLS, t->error);
+                if (!t->ws && !t->response_delivered && t->trust_failure[0]) finish(c, t, GAB_ERR_TLS, t->trust_failure);
             }
         }
         /* wait on the HTTP multi, with the WebSocket multi's sockets and timer added */

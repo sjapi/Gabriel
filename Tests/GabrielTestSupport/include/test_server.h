@@ -11,6 +11,7 @@
  *   /redirect/<n>      302 to /redirect/<n-1>, finally to /get
  *   /bytes/<n>         n bytes, byte i = (i * 31) % 251
  *   /delay/<ms>        waits, then "ok"
+ *   /barrier/<n>       waits until n requests are in /barrier at once, then "ok"; 504 after 20 s
  *   /hang              never answers (until the server stops)
  *   /stream/<n>        chunked: n chunks "chunk-<i>\n", 30 ms apart
  *   /gzip              gzip-encoded "hello gzip " x 100
@@ -51,6 +52,11 @@ ts_server *ts_server_start_http2(const char *cert_file, const char *key_file, bo
  * packet instead, like a network that blocks QUIC. NULL without a certificate, or
  * when the package was built without ngtcp2 and nghttp3. */
 ts_server *ts_server_start_http3(const char *cert_file, const char *key_file, bool blackhole);
+/* Closes the UDP socket of an HTTP/3 server ms milliseconds from now, so that later QUIC
+ * packets are refused (ICMP port unreachable) instead of answered or dropped. */
+void ts_server_h3_refuse_after(ts_server *server, int ms);
+/* Waits ms milliseconds before every TLS handshake on TCP: a slow TLS server. */
+void ts_server_set_tls_delay(ts_server *server, int ms);
 /* Whether ts_server_start_http3 can work: the package was built with ngtcp2 and nghttp3. */
 bool ts_server_http3_supported(void);
 uint16_t ts_server_port(const ts_server *server);
