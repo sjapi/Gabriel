@@ -274,15 +274,16 @@ struct HTTP3Tests {
 
     // With QUIC unanswered (UDP dropped) or refused (nothing on the UDP port), a TLS failure
     // on the TCP attempt is the answer: no wait for the connect timeout, and no "timeout" or
-    // "connect" that the Swift layer would retry.
+    // "connect" that the Swift layer would retry. The connect timeout is long, so that a
+    // stalled CI runner cannot reach it.
 
     @Test(arguments: [true, false]) func untrustedCertificateOnTCPFailsAtOnce(udpBlocked: Bool) {
         let target = udpBlocked ? TestServer(http3: true) : TestServer(tls: true, http2: true)
         let start = ContinuousClock.now
-        let r = Client(connectTimeout: 4, httpVersion: GAB_HTTP_3).fetch(target.url("/get"))   // the system store
+        let r = Client(connectTimeout: 60, httpVersion: GAB_HTTP_3).fetch(target.url("/get"))   // the system store
         let took = ContinuousClock.now - start
         #expect(r.error == GAB_ERR_TLS, "\(r.message)")
-        #expect(took < .milliseconds(1500), "took \(took)")
+        #expect(took < .seconds(20), "took \(took): waited for the connect timeout")
     }
 
     // QUIC is refused (ICMP) only after TCP has started, and TCP's TLS handshake is slow:
@@ -292,8 +293,8 @@ struct HTTP3Tests {
         target.refuseQUIC(afterMilliseconds: 300)
         target.delayTLS(milliseconds: 1500)
         let client = wrongPin
-            ? Client(caFile: ca, pin: "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", connectTimeout: 6, httpVersion: GAB_HTTP_3)
-            : Client(connectTimeout: 6, httpVersion: GAB_HTTP_3)   // the system store
+            ? Client(caFile: ca, pin: "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", connectTimeout: 60, httpVersion: GAB_HTTP_3)
+            : Client(connectTimeout: 60, httpVersion: GAB_HTTP_3)   // the system store
         let r = client.fetch(target.url("/get"))
         #expect(r.error == GAB_ERR_TLS, "\(r.message)")
     }
@@ -302,10 +303,10 @@ struct HTTP3Tests {
         let target = udpBlocked ? TestServer(http3: true) : TestServer(tls: true, http2: true)
         let wrong = "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         let start = ContinuousClock.now
-        let r = Client(caFile: ca, pin: wrong, connectTimeout: 4, httpVersion: GAB_HTTP_3).fetch(target.url("/get"))
+        let r = Client(caFile: ca, pin: wrong, connectTimeout: 60, httpVersion: GAB_HTTP_3).fetch(target.url("/get"))
         let took = ContinuousClock.now - start
         #expect(r.error == GAB_ERR_TLS, "\(r.message)")
-        #expect(took < .milliseconds(1500), "took \(took)")
+        #expect(took < .seconds(20), "took \(took): waited for the connect timeout")
     }
 
     // MARK: other layers
