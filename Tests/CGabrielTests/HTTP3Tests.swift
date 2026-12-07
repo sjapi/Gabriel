@@ -195,8 +195,7 @@ struct HTTP3Tests {
         _ = client.fetch(server.url("/get"))
         let other = client.start(server.url("/delay/200"))
         let reset = client.fetch(server.url("/h3/reset"))
-        #expect(reset.error != GAB_OK)
-        #expect(reset.error != GAB_ERR_CANCELLED)
+        #expect(reset.error == GAB_ERR_PROTOCOL, "\(reset.message)")   // curl: CURLE_HTTP3
         #expect(other.wait() && other.error == GAB_OK)
         #expect(server.h3Connections == 1)
     }
@@ -222,11 +221,13 @@ struct HTTP3Tests {
         _ = client.fetch(server.url("/get"))
         let waiting = client.start(server.url("/delay/1000"))
         let closed = client.fetch(server.url("/h3/close"))
-        #expect(closed.error != GAB_OK)
-        // curl sends a request again on a new connection when the old one died
-        // before any of its response arrived
+        // the request that the server answered by closing: curl's next write meets
+        // the closed connection (ngtcp2: ERR_DRAINING)
+        #expect(closed.error == GAB_ERR_SEND, "\(closed.message)")
+        // the other one had no response yet: curl sends it again on a new connection
         #expect(waiting.wait())
-        #expect(waiting.error == GAB_OK ? waiting.text == "ok" : waiting.error != GAB_ERR_CANCELLED)
+        #expect(waiting.error == GAB_OK, "\(waiting.message)")
+        #expect(waiting.text == "ok")
         let next = client.fetch(server.url("/get"))
         #expect(next.error == GAB_OK, "\(next.message)")
         #expect(next.httpVersion == 30)
