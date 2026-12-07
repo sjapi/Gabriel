@@ -281,6 +281,19 @@ struct HTTP3Tests {
         #expect(took < .milliseconds(1500), "took \(took)")
     }
 
+    // QUIC is refused (ICMP) only after TCP has started, and TCP's TLS handshake is slow:
+    // the QUIC failure is reported first, the untrusted certificate or pin after it.
+    @Test(arguments: [false, true]) func trustFailureAfterQUICWasRefused(wrongPin: Bool) {
+        let target = TestServer(http3: true)   // UDP dropped, then closed
+        target.refuseQUIC(afterMilliseconds: 300)
+        target.delayTLS(milliseconds: 1500)
+        let client = wrongPin
+            ? Client(caFile: ca, pin: "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", connectTimeout: 6, httpVersion: GAB_HTTP_3)
+            : Client(connectTimeout: 6, httpVersion: GAB_HTTP_3)   // the system store
+        let r = client.fetch(target.url("/get"))
+        #expect(r.error == GAB_ERR_TLS, "\(r.message)")
+    }
+
     @Test(arguments: [true, false]) func wrongPinOnTCPFailsAtOnce(udpBlocked: Bool) {
         let target = udpBlocked ? TestServer(http3: true) : TestServer(tls: true, http2: true)
         let wrong = "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="

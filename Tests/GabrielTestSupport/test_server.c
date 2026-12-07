@@ -50,6 +50,7 @@ struct ts_server {
     atomic_uint ws_pings;          /* PING frames received by /ws */
     atomic_int ws_close_code;      /* status code of the last CLOSE frame /ws received */
     atomic_int ws_open;            /* /ws connections currently open */
+    atomic_int tls_delay_ms;       /* wait this long before each TCP TLS handshake */
     pthread_mutex_t lock;
     pthread_cond_t idle;
     pthread_cond_t barrier;        /* /barrier: signalled on every arrival */
@@ -60,6 +61,7 @@ struct ts_server {
     /* HTTP/3 */
     bool h3;                       /* the QUIC thread runs */
     bool h3_blackhole;             /* drop every UDP packet */
+    _Atomic uint64_t h3_refuse_at; /* h3_now() at which the UDP socket closes; 0: never */
     int udp_fd;
     struct sockaddr_in udp_addr;
     SSL_CTX *h3_tls;
@@ -1584,6 +1586,16 @@ static void *h3_main(void *arg) {
             if (h->close_at && h->close_at < next) next = h->close_at;
             p = &h->next;
         }
+        /* ts_server_h3_refuse_after: from now on the kernel answers with ICMP port unreachable */
+        uint64_t refuse_at = atomic_load(&s->h3_refuse_at);
+        if (refuse_at && s->udp_fd >= 0) {
+            if (refuse_at <= now) {
+                close(s->udp_fd);
+                s->udp_fd = -1;
+            } else if (refuse_at < next) {
+                next = refuse_at;
+            }
+        }
         int timeout = next <= now ? 0 : (int)((next - now) / NGTCP2_MILLISECONDS) + 1;
         struct pollfd p[2] = {{.fd = s->udp_fd, .events = POLLIN}, {.fd = s->h3_wake[0], .events = POLLIN}};
         if (poll(p, 2, timeout) < 0 && errno != EINTR) break;
@@ -1665,6 +1677,8 @@ static void *conn_main(void *arg) {
     if (s->tls) {
         c->ssl = SSL_new(s->tls);
         SSL_set_fd(c->ssl, c->fd);
+        int delay = atomic_load(&s->tls_delay_ms);
+        if (delay) sleep_ms(s, delay);
         if (SSL_accept(c->ssl) == 1) {
             if (SSL_session_reused(c->ssl)) atomic_fetch_add(&s->resumed, 1);
             const unsigned char *alpn = NULL;
@@ -1802,6 +1816,17 @@ ts_server *ts_server_start_http3(const char *cert_file, const char *key_file, bo
 }
 
 bool ts_server_http3_supported(void) { return TS_HTTP3; }
+
+void ts_server_h3_refuse_after(ts_server *s, int ms) {
+#if TS_HTTP3
+    atomic_store(&s->h3_refuse_at, h3_now() + (uint64_t)ms * NGTCP2_MILLISECONDS);
+    (void)!write(s->h3_wake[1], "x", 1);
+#else
+    (void)s, (void)ms;
+#endif
+}
+
+void ts_server_set_tls_delay(ts_server *s, int ms) { atomic_store(&s->tls_delay_ms, ms); }
 
 uint32_t ts_server_h3_resumed(const ts_server *s) {
 #if TS_HTTP3
