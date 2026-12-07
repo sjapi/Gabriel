@@ -26,6 +26,17 @@ done
 [ -f "$ROOT/Vendor/nghttp3/lib/sfparse/sfparse.c" ] ||
     git -C "$ROOT/Vendor/nghttp3" submodule update --init --depth 1 lib/sfparse
 
+# Each build below is skipped when its result exists, so .build-deps from other pins or
+# another version of this script would be reused as is (a curl without HTTP/3, say).
+# A stamp of both decides: when it differs, everything is built again.
+stamp=$(cat "$ROOT/deps.lock" "$ROOT/scripts/build-deps.sh" | shasum -a 256 | cut -d' ' -f1)
+if [ "$(cat "$WORK/stamp" 2>/dev/null)" != "$stamp" ]; then
+    [ -d "$WORK" ] && echo "==> deps.lock or build-deps.sh changed: building everything again"
+    rm -rf "$WORK"
+fi
+mkdir -p "$WORK"
+echo "$stamp" > "$WORK/stamp"
+
 # slice         arch    openssl-target             sdk              min-version flag                       cmake system
 SLICES="
 ios             arm64   ios64-xcrun                iphoneos         -mios-version-min=$IOS_MIN               iOS
