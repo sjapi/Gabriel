@@ -1615,7 +1615,7 @@ static void h3_stop(ts_server *s) {
         close(s->h3_wake[0]);
         close(s->h3_wake[1]);
     }
-    if (s->udp_fd > 0) close(s->udp_fd);
+    if (s->udp_fd >= 0) close(s->udp_fd);
     if (s->h3_tls) SSL_CTX_free(s->h3_tls);
 }
 
