@@ -22,6 +22,16 @@ fixes without breaking changes.
 
 ### Changed
 
+- The libraries are built for size: linked into an iOS app they add about
+  3.4 MB instead of 5.6 MB (1.6 MB instead of 2.8 MB compressed). Every C
+  library is compiled with `-Os`, and the parts that Gabriel does not use are
+  left out:
+  - OpenSSL has no SM2, SM3, SM4, GOST, ARIA, Camellia, SEED, 3DES, RC4, DSA
+    or other old algorithms. A server that offers only those cannot be reached.
+  - curl has no proxy support. A proxy from the `http_proxy`, `HTTPS_PROXY` or
+    `ALL_PROXY` environment variables is no longer used (it was on macOS).
+  - A user and password inside a URL (`https://user:password@host`) are no
+    longer sent as Basic authentication: use `auth = .basic(user:password:)`.
 - `Gabriel.HTTPVersion` has a new case, `.http3`: an exhaustive `switch` over
   it no longer compiles without a `.http3` branch or a `default`.
 - `.http3` needs a release whose zips include `CNgtcp2` and `CNghttp3`. With the

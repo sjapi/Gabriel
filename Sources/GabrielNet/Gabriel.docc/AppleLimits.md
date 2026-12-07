@@ -12,7 +12,9 @@ the system's networking policy:
   `beginBackgroundTask` (about 30 seconds).
 - **Cellular and VPN On Demand.** BSD sockets do not turn on the cellular
   radio or start a VPN On Demand connection by themselves.
-- **Proxies.** The system proxy and PAC settings are not read.
+- **Proxies.** There is no proxy support: the system proxy and PAC settings
+  are not read, and neither are the `http_proxy` and `HTTPS_PROXY` environment
+  variables.
 - **Low Data Mode.** Constrained and expensive networks are not taken into
   account.
 - **App Transport Security** does not apply. Certificates are checked
@@ -22,6 +24,10 @@ the system's networking policy:
 - **HTTP/3** is used only with ``Gabriel/HTTPVersion/http3`` (see <doc:HTTP3>);
   it is not discovered from `Alt-Svc` headers or DNS HTTPS records as in
   `URLSession`.
+- **TLS algorithms.** OpenSSL is built with what HTTPS servers use today: TLS 1.2
+  and 1.3 with AES, ChaCha20-Poly1305, RSA, ECDSA and Ed25519. To keep the app
+  small it has no SM2, SM3, SM4, GOST, ARIA, Camellia, SEED, 3DES, RC4 or DSA,
+  and no TLS 1.0 or 1.1: a server that offers only those cannot be reached.
 - **App size.** curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 are linked
   statically; check your release build.
 - **App Review symbol scan.** Apple's private libraries use the same names as

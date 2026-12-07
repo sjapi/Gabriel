@@ -56,7 +56,9 @@ networking stack, so it gets none of the system's networking policy:
   in `beginBackgroundTask` (about 30 seconds).
 - **Cellular and VPN On Demand.** BSD sockets do not turn on the cellular radio
   or start a VPN On Demand connection by themselves.
-- **Proxies.** The system proxy and PAC settings are not read.
+- **Proxies.** There is no proxy support: the system proxy and PAC settings
+  are not read, and neither are the `http_proxy` and `HTTPS_PROXY` environment
+  variables.
 - **Low Data Mode.** Constrained and expensive networks are not taken into
   account (URLSession's `allowsConstrainedNetworkAccess` has no counterpart).
 - **App Transport Security** does not apply. TLS is checked by Gabriel itself:
@@ -66,9 +68,13 @@ networking stack, so it gets none of the system's networking policy:
   and DNS HTTPS records; Gabriel does not. It needs the `CNgtcp2` and `CNghttp3`
   xcframeworks, which the 0.1.0 release does not have: until a release that
   includes them, `.http3` falls back to HTTP/2 without an error.
+- **TLS algorithms.** OpenSSL is built with what HTTPS servers use today: TLS 1.2
+  and 1.3 with AES, ChaCha20-Poly1305, RSA, ECDSA and Ed25519. To keep the app
+  small it has no SM2, SM3, SM4, GOST, ARIA, Camellia, SEED, 3DES, RC4 or DSA,
+  and no TLS 1.0 or 1.1: a server that offers only those cannot be reached.
 - **App size.** curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 are linked statically.
-  The static archives are about 13 MB per architecture before linking; linked
-  into an iOS app they add about 5.4 MB (2.7 MB compressed). Check the size of
+  The static archives are about 8 MB per architecture before linking; linked
+  into an iOS app they add about 3.4 MB (1.6 MB compressed). Check the size of
   your release build.
 - **Export compliance.** The App Store asks about encryption. Standard HTTPS
   usually qualifies for the exemption.
