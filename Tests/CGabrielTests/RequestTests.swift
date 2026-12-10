@@ -32,6 +32,13 @@ import Testing
         #expect(r.text.contains("Accept: text/plain"))
     }
 
+    // curl is built without its own authentication (scripts/build-deps.sh)
+    @Test func credentialsInTheURLAreNotSent() {
+        let r = client.fetch(server.url("/headers").replacingOccurrences(of: "://", with: "://user:secret@"))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(!r.text.contains("Authorization"))
+    }
+
     @Test func defaultUserAgentIdentifiesGabriel() {
         let r = client.fetch(server.url("/headers"))
         #expect(r.text.contains("User-Agent: Gabriel/"))
