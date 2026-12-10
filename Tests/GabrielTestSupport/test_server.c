@@ -63,7 +63,8 @@ struct ts_server {
     bool h3_blackhole;             /* drop every UDP packet */
     _Atomic uint64_t h3_refuse_at; /* h3_now() at which the UDP socket closes; 0: never */
     int udp_fd;
-    struct sockaddr_in udp_addr;
+    struct sockaddr_storage udp_addr; /* 127.0.0.1, or ::1 (ts_server_start_http3 with ipv6) */
+    socklen_t udp_addr_len;
     SSL_CTX *h3_tls;
     pthread_t h3_thread;
     atomic_uint h3_accepted;
@@ -1004,7 +1005,8 @@ typedef struct h3_conn {
     ngtcp2_crypto_ossl_ctx *ossl;
     ngtcp2_crypto_conn_ref ref;
     ngtcp2_cid client_dcid;        /* the client's first destination id, until it uses ours */
-    struct sockaddr_in remote;
+    struct sockaddr_storage remote;
+    socklen_t remote_len;
     h3_stream *streams;
     bool close;                    /* send CONNECTION_CLOSE and drop it */
     ngtcp2_tstamp close_at;        /* /h3/close-after: set close then; 0: never */
@@ -1375,7 +1377,7 @@ static void h3_conn_free(h3_conn *h) {
 }
 
 static void h3_send(ts_server *s, h3_conn *h, const uint8_t *data, size_t len) {
-    (void)!sendto(s->udp_fd, data, len, 0, (struct sockaddr *)&h->remote, sizeof h->remote);
+    (void)!sendto(s->udp_fd, data, len, 0, (struct sockaddr *)&h->remote, h->remote_len);
 }
 
 /* Sends what ngtcp2 and nghttp3 have queued. Returns false when the connection must go. */
@@ -1451,7 +1453,8 @@ static h3_conn *h3_lookup(ts_server *s, const uint8_t *dcid, size_t dcid_len) {
 }
 
 /* A new connection from a client's Initial packet. */
-static h3_conn *h3_accept(ts_server *s, const uint8_t *data, size_t len, const struct sockaddr_in *remote) {
+static h3_conn *h3_accept(ts_server *s, const uint8_t *data, size_t len, const struct sockaddr_storage *remote,
+                          socklen_t remote_len) {
     ngtcp2_pkt_hd hd;
     if (ngtcp2_accept(&hd, data, len) != 0) return NULL;
     h3_conn *h = calloc(1, sizeof *h);
@@ -1459,6 +1462,7 @@ static h3_conn *h3_accept(ts_server *s, const uint8_t *data, size_t len, const s
     h->server = s;
     h->serial = ++s->h3_serial;
     h->remote = *remote;
+    h->remote_len = remote_len;
     h->client_dcid = hd.dcid;
     h->ref = (ngtcp2_crypto_conn_ref){.get_conn = h3_get_conn, .user_data = h};
 
@@ -1505,8 +1509,8 @@ static h3_conn *h3_accept(ts_server *s, const uint8_t *data, size_t len, const s
     ngtcp2_cid scid = {.datalen = H3_SCID_LEN};
     h3_random(scid.data, scid.datalen);
     ngtcp2_path path = {
-        .local = {.addr = (ngtcp2_sockaddr *)&s->udp_addr, .addrlen = sizeof s->udp_addr},
-        .remote = {.addr = (ngtcp2_sockaddr *)&h->remote, .addrlen = sizeof h->remote},
+        .local = {.addr = (ngtcp2_sockaddr *)&s->udp_addr, .addrlen = s->udp_addr_len},
+        .remote = {.addr = (ngtcp2_sockaddr *)&h->remote, .addrlen = h->remote_len},
     };
     if (ngtcp2_conn_server_new(&h->quic, &hd.scid, &scid, &path, hd.version, &callbacks, &settings, &params, NULL,
                                h) != 0 ||
@@ -1528,15 +1532,16 @@ static h3_conn *h3_accept(ts_server *s, const uint8_t *data, size_t len, const s
     return h;
 }
 
-static void h3_read_packet(ts_server *s, const uint8_t *data, size_t len, const struct sockaddr_in *remote) {
+static void h3_read_packet(ts_server *s, const uint8_t *data, size_t len, const struct sockaddr_storage *remote,
+                           socklen_t remote_len) {
     ngtcp2_version_cid vc;
     if (ngtcp2_pkt_decode_version_cid(&vc, data, len, H3_SCID_LEN) != 0) return; /* version negotiation: v1 only */
     h3_conn *h = h3_lookup(s, vc.dcid, vc.dcidlen);
-    if (!h && !(h = h3_accept(s, data, len, remote))) return;
+    if (!h && !(h = h3_accept(s, data, len, remote, remote_len))) return;
     if (h->dead) return;
     ngtcp2_path path = {
-        .local = {.addr = (ngtcp2_sockaddr *)&s->udp_addr, .addrlen = sizeof s->udp_addr},
-        .remote = {.addr = (ngtcp2_sockaddr *)remote, .addrlen = sizeof *remote},
+        .local = {.addr = (ngtcp2_sockaddr *)&s->udp_addr, .addrlen = s->udp_addr_len},
+        .remote = {.addr = (ngtcp2_sockaddr *)remote, .addrlen = remote_len},
     };
     ngtcp2_pkt_info pi = {0};
     int rv = ngtcp2_conn_read_pkt(h->quic, &path, &pi, data, len, h3_now());
@@ -1602,11 +1607,11 @@ static void *h3_main(void *arg) {
         if (p[1].revents & POLLIN) h3_flush_jobs(s);
         if (!(p[0].revents & POLLIN)) continue;
         for (;;) { /* everything that arrived */
-            struct sockaddr_in remote;
+            struct sockaddr_storage remote;
             socklen_t remote_len = sizeof remote;
             ssize_t n = recvfrom(s->udp_fd, buf, sizeof buf, MSG_DONTWAIT, (struct sockaddr *)&remote, &remote_len);
             if (n <= 0) break;
-            if (!s->h3_blackhole) h3_read_packet(s, buf, (size_t)n, &remote);
+            if (!s->h3_blackhole) h3_read_packet(s, buf, (size_t)n, &remote, remote_len);
         }
     }
     while (s->h3_conns) {
@@ -1617,15 +1622,25 @@ static void *h3_main(void *arg) {
     return NULL;
 }
 
-/* Binds the UDP socket to the TCP listener's port number and starts the QUIC thread. */
-static bool h3_start(ts_server *s, const char *cert_file, const char *key_file, bool blackhole) {
+/* Binds the UDP socket to the TCP listener's port number, on 127.0.0.1 or ::1, and starts
+ * the QUIC thread. */
+static bool h3_start(ts_server *s, const char *cert_file, const char *key_file, bool blackhole, bool ipv6) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, (void (*)(void))ngtcp2_crypto_ossl_init);
     s->h3_blackhole = blackhole;
-    s->udp_fd = socket(AF_INET, SOCK_DGRAM, 0);
-    s->udp_addr = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(s->port),
-                                       .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-    if (s->udp_fd < 0 || bind(s->udp_fd, (struct sockaddr *)&s->udp_addr, sizeof s->udp_addr) != 0) return false;
+    memset(&s->udp_addr, 0, sizeof s->udp_addr);
+    if (ipv6) {
+        struct sockaddr_in6 *a = (struct sockaddr_in6 *)&s->udp_addr;
+        *a = (struct sockaddr_in6){.sin6_family = AF_INET6, .sin6_port = htons(s->port), .sin6_addr = in6addr_loopback};
+        s->udp_addr_len = sizeof *a;
+    } else {
+        struct sockaddr_in *a = (struct sockaddr_in *)&s->udp_addr;
+        *a = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(s->port),
+                                  .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+        s->udp_addr_len = sizeof *a;
+    }
+    s->udp_fd = socket(ipv6 ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
+    if (s->udp_fd < 0 || bind(s->udp_fd, (struct sockaddr *)&s->udp_addr, s->udp_addr_len) != 0) return false;
     s->h3_tls = SSL_CTX_new(TLS_server_method());
     if (!s->h3_tls || SSL_CTX_use_certificate_chain_file(s->h3_tls, cert_file) != 1 ||
         SSL_CTX_use_PrivateKey_file(s->h3_tls, key_file, SSL_FILETYPE_PEM) != 1)
@@ -1799,18 +1814,18 @@ ts_server *ts_server_start_http2(const char *cert_file, const char *key_file, bo
     return server_start(cert_file, key_file, http2);
 }
 
-ts_server *ts_server_start_http3(const char *cert_file, const char *key_file, bool blackhole) {
+ts_server *ts_server_start_http3(const char *cert_file, const char *key_file, bool blackhole, bool ipv6) {
 #if TS_HTTP3
     if (!cert_file || !key_file) return NULL;
     /* the UDP port must have the TCP port's number: try a few until both are free */
     for (int attempt = 0; attempt < 20; attempt++) {
         ts_server *s = server_start(cert_file, key_file, true);
         if (!s) return NULL;
-        if (h3_start(s, cert_file, key_file, blackhole)) return s;
+        if (h3_start(s, cert_file, key_file, blackhole, ipv6)) return s;
         ts_server_stop(s);
     }
 #else
-    (void)cert_file, (void)key_file, (void)blackhole;
+    (void)cert_file, (void)key_file, (void)blackhole, (void)ipv6;
 #endif
     return NULL;
 }

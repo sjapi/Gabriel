@@ -37,6 +37,22 @@ fixes without breaking changes.
 - `.http3` needs a release whose zips include `CNgtcp2` and `CNghttp3`. With the
   0.1.0 zips it works like `.automatic` (HTTP/2), without an error.
 
+### Security
+
+- curl 8.24.0 (was 8.23.0). It fixes 19 CVEs: 5 Medium (CVE-2026-111483,
+  CVE-2026-111484, CVE-2026-111952, CVE-2026-111954, CVE-2026-115528) and 14
+  Low. Many of them are in parts that Gabriel does not build (GnuTLS, wolfSSL,
+  Schannel, SCP, proxies, cookies). See the
+  [curl security page](https://curl.se/docs/security.html).
+
+### Known issues
+
+- With curl 8.24.0, an HTTP/3 connection whose first QUIC address fails (for
+  example IPv6) and whose next address works makes one extra full TLS
+  handshake instead of resuming the session. Requests still work.
+  [curl#24405](https://github.com/curl/curl/issues/24405),
+  [#36](https://github.com/sjapi/Gabriel/issues/36).
+
 ## [0.1.0] - 2026-12-07
 
 First release.

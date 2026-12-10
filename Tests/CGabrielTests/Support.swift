@@ -21,8 +21,10 @@ final class TestServer {
 
     /// HTTPS with HTTP/2 over TCP and HTTP/3 over QUIC on the same port number;
     /// with `blackhole` the UDP port drops every packet, like a network that blocks QUIC.
-    init(http3 blackhole: Bool) {
-        raw = ts_server_start_http3(Resources.path("server.pem"), Resources.path("server-key.pem"), blackhole)
+    /// QUIC is on 127.0.0.1, so curl's first QUIC attempt (to "localhost" as ::1) is
+    /// refused; with `ipv6` QUIC is on ::1 instead and that first attempt succeeds.
+    init(http3 blackhole: Bool, ipv6: Bool = false) {
+        raw = ts_server_start_http3(Resources.path("server.pem"), Resources.path("server-key.pem"), blackhole, ipv6)
         scheme = "https"
     }
 
