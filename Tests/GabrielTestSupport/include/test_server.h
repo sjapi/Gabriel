@@ -49,9 +49,12 @@ ts_server *ts_server_start(const char *cert_file, const char *key_file);
 ts_server *ts_server_start_http2(const char *cert_file, const char *key_file, bool http2);
 /* Like ts_server_start_http2 with HTTP/2, plus HTTP/3 over QUIC on the UDP port with
  * the same number, serving the same routes. With blackhole the UDP port drops every
- * packet instead, like a network that blocks QUIC. NULL without a certificate, or
- * when the package was built without ngtcp2 and nghttp3. */
-ts_server *ts_server_start_http3(const char *cert_file, const char *key_file, bool blackhole);
+ * packet instead, like a network that blocks QUIC. QUIC listens on 127.0.0.1, so a
+ * client that tries "localhost" as ::1 first sees that attempt refused; with ipv6 it
+ * listens on ::1 instead, and that first attempt succeeds. TCP is on 127.0.0.1 in
+ * both cases. NULL without a certificate, or when the package was built without
+ * ngtcp2 and nghttp3. */
+ts_server *ts_server_start_http3(const char *cert_file, const char *key_file, bool blackhole, bool ipv6);
 /* Closes the UDP socket of an HTTP/3 server ms milliseconds from now, so that later QUIC
  * packets are refused (ICMP port unreachable) instead of answered or dropped. */
 void ts_server_h3_refuse_after(ts_server *server, int ms);

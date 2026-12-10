@@ -222,7 +222,28 @@ struct HTTP3Tests {
         #expect(server.h3Connections == 2)
     }
 
+    /// The usual case: the first QUIC attempt of each connection works (QUIC on ::1, the
+    /// first address of "localhost").
     @Test func secondConnectionResumesTheTLSSession() {
+        let server = TestServer(http3: false, ipv6: true)
+        let client = client()
+        let first = client.fetch(server.url("/h3/close-after"))
+        #expect(first.error == GAB_OK && first.httpVersion == 30, "\(first.message)")
+        usleep(1_200_000)   // see serverClosingAnIdleConnection
+        let next = client.fetch(server.url("/get"))
+        #expect(next.error == GAB_OK && next.httpVersion == 30, "\(next.message)")
+        #expect(!next.metrics.reused_connection)
+        #expect(server.h3Connections == 2)
+        #expect(server.h3Resumed == 1)
+    }
+
+    /// The second connection's first QUIC attempt (::1) is refused and its second
+    /// (127.0.0.1) works. curl 8.24.0 keeps one TLS ticket per QUIC connection instead
+    /// of two, and the refused attempt has taken it, so there is no resumption:
+    /// https://github.com/curl/curl/issues/24405, https://github.com/sjapi/Gabriel/issues/36
+    /// When curl fixes it, this test reports that the known issue did not happen:
+    /// then remove withKnownIssue and close #36.
+    @Test func resumesAfterAFailedFirstQUICAttempt() {
         let client = client()
         _ = client.fetch(server.url("/h3/close-after"))
         usleep(1_200_000)   // see serverClosingAnIdleConnection
@@ -230,7 +251,9 @@ struct HTTP3Tests {
         #expect(next.error == GAB_OK && next.httpVersion == 30, "\(next.message)")
         #expect(!next.metrics.reused_connection)
         #expect(server.h3Connections == 2)
-        #expect(server.h3Resumed == 1)
+        withKnownIssue("curl 8.24.0 keeps one TLS ticket per QUIC connection: curl/curl#24405") {
+            #expect(server.h3Resumed == 1)
+        }
     }
 
     @Test func serverClosingMidRequest() {
