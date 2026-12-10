@@ -90,6 +90,14 @@ the others their GitHub release page. Look for:
 - **The license**: if `COPYING` or `LICENSE.txt` changed (for example the
   year), copy the new text into `THIRD_PARTY_NOTICES.md`.
 
+- **Open upstream issues.** Check whether the new version fixes one of these.
+  If it does, the test named in the issue reports that its known issue did not
+  happen: follow the steps in the issue.
+
+  | Library | Upstream issue | Gabriel issue |
+  |---|---|---|
+  | curl | [curl#24405](https://github.com/curl/curl/issues/24405): one TLS ticket per QUIC connection | [#36](https://github.com/sjapi/Gabriel/issues/36) |
+
 Then add a line to the `[Unreleased]` section of `CHANGELOG.md`, for example
 "curl 8.24.0, which fixes CVE-... (Medium), ...".
 
