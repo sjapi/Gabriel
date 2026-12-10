@@ -46,14 +46,27 @@ done
 
 # Each build below is skipped when its result exists, so .build-deps from other pins or
 # another version of this script would be reused as is (a curl without HTTP/3, say).
-# A stamp of both decides: when it differs, everything is built again.
-stamp=$(cat "$ROOT/deps.lock" "$ROOT/scripts/build-deps.sh" | shasum -a 256 | cut -d' ' -f1)
-if [ "$(cat "$WORK/stamp" 2>/dev/null)" != "$stamp" ]; then
-    [ -d "$WORK" ] && echo "==> deps.lock or build-deps.sh changed: building everything again"
-    rm -rf "$WORK"
-fi
+# A stamp per library decides: its pin, the pins of the libraries it is built on
+# and this script. When the stamp differs, that library is built again; the others
+# are reused. curl is built on all four others, ngtcp2 on OpenSSL.
+built_on() {
+    case $1 in
+    curl) echo openssl nghttp2 ngtcp2 nghttp3 curl ;;
+    ngtcp2) echo openssl ngtcp2 ;;
+    *) echo "$1" ;;
+    esac
+}
 mkdir -p "$WORK"
-echo "$stamp" > "$WORK/stamp"
+rm -f "$WORK/stamp" # one stamp for everything, before 0.2.0
+script=$(shasum -a 256 "$ROOT/scripts/build-deps.sh" | cut -d' ' -f1)
+for lib in openssl nghttp2 nghttp3 ngtcp2 curl; do
+    stamp=$({ echo "$script"; for dep in $(built_on "$lib"); do grep "^$dep " "$ROOT/deps.lock"; done; } |
+        shasum -a 256 | cut -d' ' -f1)
+    [ "$(cat "$WORK/$lib.stamp" 2>/dev/null)" = "$stamp" ] && continue
+    ls -d "$WORK"/*/"$lib" >/dev/null 2>&1 && echo "==> $lib: its pin or build-deps.sh changed, building it again"
+    rm -rf "$WORK"/*/"$lib" "$WORK"/*/"$lib"-build
+    echo "$stamp" > "$WORK/$lib.stamp"
+done
 
 # slice         arch    openssl-target             sdk              min-version flag                       cmake system
 SLICES="
