@@ -8,12 +8,12 @@ In Xcode choose File > Add Package Dependencies and enter
 `https://github.com/sjapi/Gabriel`, or add it to `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.1.0"))
+.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.2.0"))
 // target dependency:
 .product(name: "GabrielNet", package: "Gabriel")
 ```
 
-curl, OpenSSL and nghttp2 come prebuilt with each release, so there is
+curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 come prebuilt with each release, so there is
 nothing to build. While the version is 0.x a breaking change bumps the minor
 version, which `.upToNextMinor` keeps out.
 
@@ -39,7 +39,8 @@ for `https://api.example.com/v1/users`. A full URL is used as is.
 Over HTTPS, Gabriel asks for HTTP/2 during the TLS handshake and uses it when
 the server agrees; otherwise it uses HTTP/1.1. Plain `http://` URLs always use
 HTTP/1.1. With HTTP/2, parallel requests to one host share one connection.
-`Gabriel.Response.httpVersion` tells which version answered: 20 or 11.
+`Gabriel.Response.httpVersion` tells which version answered: 20 or 11
+(30 for HTTP/3).
 
 To always use HTTP/1.1, for example to debug, to work around a server or proxy
 with broken HTTP/2, or to compare speed:
@@ -49,6 +50,9 @@ let api = Gabriel(baseURL: url) {
     $0.httpVersion = .http1
 }
 ```
+
+For hosts that serve HTTP/3, `.http3` tries QUIC first and falls back to
+HTTP/2; see [HTTP/3](https://sjapi.github.io/Gabriel/llms/HTTP3.md).
 
 ## Read JSON
 

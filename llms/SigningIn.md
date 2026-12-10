@@ -31,6 +31,9 @@ let staging = Gabriel(baseURL: url) { $0.auth = .basic(user: "qa", password: sec
 let maps = Gabriel(baseURL: url) { $0.auth = .header(name: "X-API-Key", value: key) }
 ```
 
+A user and password inside the URL (`https://user:password@host`) are not
+sent: use `.basic`.
+
 ## Signing requests
 
 For anything else, change each request just before it is sent:

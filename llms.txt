@@ -20,6 +20,7 @@ Things agents get wrong:
 - [Downloads](https://sjapi.github.io/Gabriel/llms/Downloads.md): Save large responses straight to a file.
 - [Testing](https://sjapi.github.io/Gabriel/llms/Testing.md): Test code that uses Gabriel without a network.
 - [Certificate Trust](https://sjapi.github.io/Gabriel/llms/CertificateTrust.md): How Gabriel decides to trust a server, and how to pin or replace that decision.
+- [HTTP/3](https://sjapi.github.io/Gabriel/llms/HTTP3.md): Use QUIC for hosts that serve HTTP/3, with HTTP/2 over TCP as the fallback.
 - [Apple Platform Limits](https://sjapi.github.io/Gabriel/llms/AppleLimits.md): What Gabriel does not get from the system, and what to do about it.
 - [The C API](https://sjapi.github.io/Gabriel/llms/CAPI.md): Use Gabriel from C, or from any language that can call C.
 

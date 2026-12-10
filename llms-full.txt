@@ -34,7 +34,8 @@ try await api.delete("users/42")
 
 Every call checks the status, retries what is safe to retry, refreshes expired
 tokens and decodes JSON. Everything underneath is open source and built from
-source: the C core, libcurl, OpenSSL and nghttp2 (HTTP/2).
+source: the C core, libcurl, OpenSSL, nghttp2 (HTTP/2), and ngtcp2 with
+nghttp3 (HTTP/3).
 
 ---
 
@@ -48,12 +49,12 @@ In Xcode choose File > Add Package Dependencies and enter
 `https://github.com/sjapi/Gabriel`, or add it to `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.1.0"))
+.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.2.0"))
 // target dependency:
 .product(name: "GabrielNet", package: "Gabriel")
 ```
 
-curl, OpenSSL and nghttp2 come prebuilt with each release, so there is
+curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 come prebuilt with each release, so there is
 nothing to build. While the version is 0.x a breaking change bumps the minor
 version, which `.upToNextMinor` keeps out.
 
@@ -79,7 +80,8 @@ for `https://api.example.com/v1/users`. A full URL is used as is.
 Over HTTPS, Gabriel asks for HTTP/2 during the TLS handshake and uses it when
 the server agrees; otherwise it uses HTTP/1.1. Plain `http://` URLs always use
 HTTP/1.1. With HTTP/2, parallel requests to one host share one connection.
-`Gabriel.Response.httpVersion` tells which version answered: 20 or 11.
+`Gabriel.Response.httpVersion` tells which version answered: 20 or 11
+(30 for HTTP/3).
 
 To always use HTTP/1.1, for example to debug, to work around a server or proxy
 with broken HTTP/2, or to compare speed:
@@ -89,6 +91,9 @@ let api = Gabriel(baseURL: url) {
     $0.httpVersion = .http1
 }
 ```
+
+For hosts that serve HTTP/3, `.http3` tries QUIC first and falls back to
+HTTP/2; see [HTTP/3](https://sjapi.github.io/Gabriel/llms/HTTP3.md).
 
 ## Read JSON
 
@@ -236,6 +241,9 @@ When a request gets `401 Unauthorized`:
 let staging = Gabriel(baseURL: url) { $0.auth = .basic(user: "qa", password: secret) }
 let maps = Gabriel(baseURL: url) { $0.auth = .header(name: "X-API-Key", value: key) }
 ```
+
+A user and password inside the URL (`https://user:password@host`) are not
+sent: use `.basic`.
 
 ## Signing requests
 
@@ -456,6 +464,87 @@ In C the same settings are `gab_config.ca_file` and
 
 ---
 
+# HTTP/3
+
+Use QUIC for hosts that serve HTTP/3, with HTTP/2 over TCP as the fallback.
+
+## Overview
+
+HTTP/3 runs HTTP over QUIC, on UDP instead of TCP. Gabriel uses it only when
+you ask for it:
+
+```swift
+let api = Gabriel(baseURL: URL(string: "https://api.example.com/v1")!) {
+    $0.httpVersion = .http3
+}
+let user: User = try await api.get("users/42")
+```
+
+`Gabriel.Response.httpVersion` is 30 when HTTP/3 answered.
+
+> Important: HTTP/3 needs the ngtcp2 and nghttp3 libraries (the `CNgtcp2` and
+> `CNghttp3` xcframeworks). The releases include them since 0.2.0. With the
+> 0.1.0 zips, `.http3` falls back to `Gabriel.HTTPVersion.automatic`
+> without an error: requests use HTTP/2.
+> `Gabriel.version` names `ngtcp2` and `nghttp3` when HTTP/3 is available.
+
+## How the fallback works
+
+For each new HTTPS connection, Gabriel starts the QUIC handshake first. When
+QUIC fails, or the server has sent nothing after 100 ms (200 ms when the
+handshake is slow), a TCP connection with HTTP/2 or HTTP/1.1 starts as well,
+and the first one to finish its handshake carries the request. A request
+fails only when both fail. On a network that blocks UDP, a new connection
+therefore costs up to 200 ms more than with `Gabriel.HTTPVersion.automatic`;
+requests that reuse the connection cost nothing extra.
+
+A certificate or public-key pin that is not trusted ends the request at once
+with `Gabriel.Error.Kind-swift.enum.tls`, on whichever connection finds it
+first: it is the same server and certificate on both. Gabriel does not wait
+for the other attempt, and does not report the failure as a timeout or a
+connection error, which would be retried.
+
+The fallback is chosen again for every new connection; Gabriel does not
+remember that a network blocks UDP. Plain `http://` URLs and WebSockets
+always use HTTP/1.1.
+
+## When HTTP/3 helps
+
+- **Lossy and mobile networks.** A lost packet holds up only its own stream,
+  not every request on the connection as with HTTP/2 over TCP.
+- **Changing networks.** The handshake is one round trip, so a new
+  connection after the app wakes up or the network changes is ready sooner.
+- **Many parallel requests** to one host share one connection, as with HTTP/2.
+
+It does not help with hosts that do not serve HTTP/3 (every new connection
+then pays for the attempt), or with large downloads on a good network: QUIC
+runs in the app's process, not in the kernel, so it uses more CPU, and more
+battery, per byte than TCP. Measure your own API: see the `Benchmarks` folder
+in the repository.
+
+## What stays the same
+
+- **Certificates.** QUIC connections are checked through SecTrust, a CA file
+  and public-key pinning exactly like TCP ones; see [Certificate Trust](https://sjapi.github.io/Gabriel/llms/CertificateTrust.md).
+- **Connections.** Parallel requests to a host share one QUIC connection, and
+  `Gabriel.Configuration-swift.struct.maxConnectionsPerHost` limits them as before.
+- **0-RTT** (sending a request inside the first handshake packet) is not used:
+  such a request can be replayed by an attacker. TLS sessions are still
+  resumed: a second connection to a host skips sending and checking the
+  certificate, but its handshake still takes one round trip. One limit of
+  curl 8.24.0: when the first QUIC address of a new connection fails (for
+  example IPv6) and the next one works, that connection makes one extra full
+  handshake instead of resuming
+  ([curl#24405](https://github.com/curl/curl/issues/24405),
+  [#36](https://github.com/sjapi/Gabriel/issues/36)).
+- **Alt-Svc.** `Gabriel.HTTPVersion.automatic` never switches to HTTP/3 on
+  its own, even when a server announces it in an `Alt-Svc` header.
+
+Like every Gabriel connection, QUIC uses BSD sockets and none of the system's
+network policy, such as Low Data Mode; see [Apple Platform Limits](https://sjapi.github.io/Gabriel/llms/AppleLimits.md).
+
+---
+
 # Apple Platform Limits
 
 What Gabriel does not get from the system, and what to do about it.
@@ -470,17 +559,24 @@ the system's networking policy:
   `beginBackgroundTask` (about 30 seconds).
 - **Cellular and VPN On Demand.** BSD sockets do not turn on the cellular
   radio or start a VPN On Demand connection by themselves.
-- **Proxies.** The system proxy and PAC settings are not read.
+- **Proxies.** There is no proxy support: the system proxy and PAC settings
+  are not read, and neither are the `http_proxy` and `HTTPS_PROXY` environment
+  variables.
 - **Low Data Mode.** Constrained and expensive networks are not taken into
   account.
 - **App Transport Security** does not apply. Certificates are checked
   through SecTrust, a CA file, and optional public-key pinning; see
   [Certificate Trust](https://sjapi.github.io/Gabriel/llms/CertificateTrust.md).
 - **HTTP cache.** There is no `URLCache`; responses are not cached.
-- **HTTP/3** is not built in. HTTPS requests use HTTP/2 when the server
-  offers it, otherwise HTTP/1.1. `URLSession` can use HTTP/3 (QUIC).
-- **App size.** curl, OpenSSL and nghttp2 are linked statically; check your
-  release build.
+- **HTTP/3** is used only with `Gabriel.HTTPVersion.http3` (see [HTTP/3](https://sjapi.github.io/Gabriel/llms/HTTP3.md));
+  it is not discovered from `Alt-Svc` headers or DNS HTTPS records as in
+  `URLSession`.
+- **TLS algorithms.** OpenSSL is built with what HTTPS servers use today: TLS 1.2
+  and 1.3 with AES, ChaCha20-Poly1305, RSA, ECDSA and Ed25519. To keep the app
+  small it has no SM2, SM3, SM4, GOST, ARIA, Camellia, SEED, 3DES, RC4 or DSA,
+  and no TLS 1.0 or 1.1: a server that offers only those cannot be reached.
+- **App size.** curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 are linked
+  statically; check your release build.
 - **App Review symbol scan.** Apple's private libraries use the same names as
   OpenSSL, curl and nghttp2 (for example `OPENSSL_cleanse`), and App Review
   flags such names as non-public symbols. Gabriel's copies are linked as
@@ -527,7 +623,8 @@ Request data is copied when a request starts, so it may live on the stack.
 TLS certificates are verified against the system trust store unless
 `gab_config.ca_file` names a PEM bundle; `pinned_public_key` adds pinning.
 HTTPS uses HTTP/2 when the server offers it; set `gab_config.http_version` to
-`GAB_HTTP_1_1` to always use HTTP/1.1.
+`GAB_HTTP_1_1` to always use HTTP/1.1, or to `GAB_HTTP_3` to try HTTP/3 (QUIC)
+first with HTTP/2 as the fallback.
 
 WebSockets are transfers on the same thread. `gab_ws_open` takes a request
 and `gab_ws_callbacks`; `gab_ws_send` queues a message from any thread, and
@@ -757,7 +854,8 @@ Sent with every request; per-call headers win.
 var httpVersion: Gabriel.HTTPVersion
 ```
 
-HTTP/2 when the server offers it, or `.http1` to always use HTTP/1.1.
+HTTP/2 when the server offers it, `.http3` to try HTTP/3 first, or
+`.http1` to always use HTTP/1.1.
 
 ##### Gabriel.Configuration.init()
 
@@ -774,7 +872,7 @@ var maxConnectionsPerHost: Int
 ```
 
 Parallel connections to one host; more requests wait in line.
-Over HTTP/2, parallel requests share one connection.
+Over HTTP/2 and HTTP/3, parallel requests share one connection.
 
 ##### Gabriel.Configuration.onRequest
 
@@ -1095,6 +1193,21 @@ case http1
 Always HTTP/1.1: for debugging, servers or proxies with broken
 HTTP/2, and benchmarks.
 
+##### Gabriel.HTTPVersion.http3
+
+```swift
+case http3
+```
+
+HTTP/3 over QUIC (UDP) for HTTPS, with `.automatic` over TCP as the
+fallback: TCP starts when QUIC fails or gets no answer within 100 ms,
+and the first connection to finish its handshake wins. Plain
+`http://` URLs use HTTP/1.1. See [HTTP/3](https://sjapi.github.io/Gabriel/llms/HTTP3.md).
+
+Needs the `CNgtcp2` and `CNghttp3` libraries, in the release zips
+since 0.2.0. Without them (0.1.0), `.http3` quietly works like
+`.automatic`.
+
 #### Gabriel.Header
 
 ```swift
@@ -1306,7 +1419,7 @@ Request body bytes sent.
 var connect: TimeInterval
 ```
 
-TCP connection established.
+TCP connection established; for HTTP/3 the QUIC handshake done.
 
 ##### Gabriel.Metrics.firstByte
 
@@ -1346,7 +1459,7 @@ Whether an open connection was reused instead of opening a new one.
 var tlsHandshake: TimeInterval
 ```
 
-TLS handshake done; 0 for plain HTTP.
+TLS handshake done (within the QUIC handshake for HTTP/3); 0 for plain HTTP.
 
 ##### Gabriel.Metrics.total
 
@@ -1929,7 +2042,7 @@ the body follows as a stream. Leaving the stream early cancels the transfer.
 static var version: String { get }
 ```
 
-"Gabriel/0.1.0 libcurl/x.y.z OpenSSL/x.y.z ..."
+"Gabriel/0.2.0 libcurl/x.y.z OpenSSL/x.y.z ..."
 
 #### Gabriel.webSocket(_:query:headers:)
 
@@ -1989,6 +2102,7 @@ ISO 8601 dates; keys as written.
  *     on_response (once, at most)  ->  on_data (zero or more)  ->  on_complete (exactly once)
  *
  * WebSockets (gab_ws_open) run on the same thread; see the WebSockets section.
+ * HTTP/3 (QUIC) is used only when asked for with GAB_HTTP_3.
  *
  * Do not call gab_client_destroy from inside a callback.
  *
@@ -2045,6 +2159,12 @@ typedef struct gab_header {
 typedef enum gab_http_version {
     GAB_HTTP_AUTOMATIC = 0,         /**< HTTP/2 over TLS when the server offers it (ALPN), else HTTP/1.1; http:// uses HTTP/1.1 */
     GAB_HTTP_1_1 = 1,               /**< always HTTP/1.1, also over TLS */
+    GAB_HTTP_3 = 2,                 /**< HTTP/3 over QUIC (UDP) for https://, raced against GAB_HTTP_AUTOMATIC
+                                         over TCP: TCP starts when QUIC fails or has no answer within 100 ms,
+                                         and the first to connect wins; a certificate or pin that is not
+                                         trusted ends the request at once with GAB_ERR_TLS; http:// uses HTTP/1.1.
+                                         Built without ngtcp2 and nghttp3 (gab_version names neither),
+                                         this is GAB_HTTP_AUTOMATIC */
 } gab_http_version;
 
 /** Client settings. Start from gab_config_default(). */
@@ -2053,7 +2173,7 @@ typedef struct gab_config {
     const char *ca_file;             /**< PEM bundle replacing the system trust store, or NULL */
     const char *pinned_public_key;   /**< "sha256//<base64>[;sha256//...]" or NULL */
     double connect_timeout;          /**< seconds; 0: 15 */
-    uint32_t max_connections_per_host; /**< 0: 6; HTTP/2 sends parallel requests over one connection; WebSockets do not count */
+    uint32_t max_connections_per_host; /**< 0: 6; HTTP/2 and HTTP/3 send parallel requests over one connection; WebSockets do not count */
     gab_http_version http_version;   /**< 0: GAB_HTTP_AUTOMATIC */
     double ws_ping_interval;         /**< seconds between WebSocket PINGs; a socket fails with GAB_ERR_TIMEOUT
                                           when no PONG arrives before the next one is due. 0: no PINGs */
@@ -2100,8 +2220,8 @@ typedef struct gab_response {
 /** Timing and sizes of a transfer. Times are seconds since the start. */
 typedef struct gab_metrics {
     double name_lookup;              /**< DNS resolution done */
-    double connect;                  /**< TCP connection established */
-    double tls_handshake;            /**< TLS handshake done; 0 for plain HTTP */
+    double connect;                  /**< TCP connection established (HTTP/3: QUIC handshake done) */
+    double tls_handshake;            /**< TLS handshake done (part of the QUIC handshake for HTTP/3); 0 for plain HTTP */
     double first_byte;               /**< first response byte received */
     double total;                    /**< whole transfer finished */
     uint64_t bytes_sent;             /**< request body bytes */
@@ -2194,7 +2314,7 @@ bool gab_ws_close(gab_client *client, gab_task ws, int code, const char *reason)
 /** Short name of an error, such as "timeout". */
 const char *gab_error_name(gab_error error);
 
-/** "Gabriel/0.1.0 libcurl/x.y.z OpenSSL/x.y.z ..." */
+/** "Gabriel/0.2.0 libcurl/x.y.z OpenSSL/x.y.z ... nghttp2/x.y.z ngtcp2/x.y.z nghttp3/x.y.z" */
 const char *gab_version(void);
 
 #ifdef __cplusplus
