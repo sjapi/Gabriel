@@ -13,7 +13,7 @@ In Xcode choose File > Add Package Dependencies and enter
 .product(name: "GabrielNet", package: "Gabriel")
 ```
 
-curl, OpenSSL and nghttp2 come prebuilt with each release, so there is
+curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 come prebuilt with each release, so there is
 nothing to build. While the version is 0.x a breaking change bumps the minor
 version, which `.upToNextMinor` keeps out.
 
