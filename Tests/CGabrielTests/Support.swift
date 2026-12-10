@@ -38,6 +38,8 @@ final class TestServer {
     var h3Resumed: UInt32 { ts_server_h3_resumed(raw) }
     /// Requests received over HTTP/3.
     var h3Requests: UInt32 { ts_server_h3_requests(raw) }
+    /// QUIC connections the server has closed.
+    var h3Closed: UInt32 { ts_server_h3_closed(raw) }
     /// Closes every open QUIC connection at once, without GOAWAY.
     func closeQUICConnections() { ts_server_h3_close_connections(raw) }
     func refuseQUIC(afterMilliseconds ms: Int32) { ts_server_h3_refuse_after(raw, ms) }

@@ -210,11 +210,10 @@ struct HTTP3Tests {
 
     @Test func serverClosingAnIdleConnection() {
         let client = client()
-        let r = client.fetch(server.url("/h3/close-after"))
-        #expect(r.error == GAB_OK && r.text == "ok" && r.httpVersion == 30)
-        // curl looks at an idle connection's incoming packets at most once a second
-        // before reusing it; a request that races the close fails like over TCP
-        usleep(1_200_000)
+        let r = client.fetch(server.url("/get"))
+        #expect(r.error == GAB_OK && r.httpVersion == 30)
+        // a request that races the close fails like over TCP
+        closeTheIdleConnection(server)
         let next = client.fetch(server.url("/get"))
         #expect(next.error == GAB_OK, "\(next.message)")
         #expect(next.httpVersion == 30)
@@ -222,14 +221,22 @@ struct HTTP3Tests {
         #expect(server.h3Connections == 2)
     }
 
+    /// Has the server close the connection of a request that has completed, and waits
+    /// until the CONNECTION_CLOSE is sent. Before reusing an idle connection, curl reads
+    /// what arrived on it, so the next request sees the close.
+    private func closeTheIdleConnection(_ server: TestServer) {
+        server.closeQUICConnections()
+        #expect(eventually { server.h3Closed == 1 }, "the server closed the idle connection")
+    }
+
     /// The usual case: the first QUIC attempt of each connection works (QUIC on ::1, the
     /// first address of "localhost").
     @Test func secondConnectionResumesTheTLSSession() {
         let server = TestServer(http3: false, ipv6: true)
         let client = client()
-        let first = client.fetch(server.url("/h3/close-after"))
+        let first = client.fetch(server.url("/get"))
         #expect(first.error == GAB_OK && first.httpVersion == 30, "\(first.message)")
-        usleep(1_200_000)   // see serverClosingAnIdleConnection
+        closeTheIdleConnection(server)
         let next = client.fetch(server.url("/get"))
         #expect(next.error == GAB_OK && next.httpVersion == 30, "\(next.message)")
         #expect(!next.metrics.reused_connection)
@@ -245,8 +252,8 @@ struct HTTP3Tests {
     /// then remove withKnownIssue and close #36.
     @Test func resumesAfterAFailedFirstQUICAttempt() {
         let client = client()
-        _ = client.fetch(server.url("/h3/close-after"))
-        usleep(1_200_000)   // see serverClosingAnIdleConnection
+        _ = client.fetch(server.url("/get"))
+        closeTheIdleConnection(server)
         let next = client.fetch(server.url("/get"))
         #expect(next.error == GAB_OK && next.httpVersion == 30, "\(next.message)")
         #expect(!next.metrics.reused_connection)

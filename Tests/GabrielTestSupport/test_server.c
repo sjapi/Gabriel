@@ -70,6 +70,7 @@ struct ts_server {
     atomic_uint h3_accepted;
     atomic_uint h3_resumed;        /* QUIC handshakes that resumed a TLS session */
     atomic_uint h3_requests;       /* requests received over HTTP/3 */
+    atomic_uint h3_closed;         /* CONNECTION_CLOSE frames sent */
     atomic_bool h3_close_all;      /* ts_server_h3_close_connections: close every connection */
     int h3_wake[2];                /* a worker writes a byte when it finishes */
     int h3_workers;                /* running jobs, guarded by lock */
@@ -992,7 +993,6 @@ static void serve_h2(conn *c) {
  * Routes only for HTTP/3, answered on the QUIC thread:
  *   /h3/reset         resets the stream (H3_INTERNAL_ERROR), no response
  *   /h3/close         closes the whole connection at once (CONNECTION_CLOSE), no response
- *   /h3/close-after   200 "ok", then closes the connection 100 ms after the response is acknowledged
  *
  * With blackhole, the UDP socket reads and drops every packet, like a network
  * that blocks QUIC. */
@@ -1008,7 +1008,6 @@ typedef struct h3_stream {
     char method[16], path[512];
     char *headers, *body, *out;    /* request header lines, request body, response body */
     size_t headers_len, headers_cap, body_len, body_cap, out_len, out_cap;
-    bool close_after;              /* /h3/close-after: close the connection when this stream ends */
 } h3_stream;
 
 typedef struct h3_conn {
@@ -1025,7 +1024,6 @@ typedef struct h3_conn {
     socklen_t remote_len;
     h3_stream *streams;
     bool close;                    /* send CONNECTION_CLOSE and drop it */
-    ngtcp2_tstamp close_at;        /* /h3/close-after: set close then; 0: never */
     bool dead;                     /* drop it */
 } h3_conn;
 
@@ -1267,12 +1265,6 @@ static int h3_end_stream(nghttp3_conn *http, int64_t stream_id, void *user, void
         h->close = true;
         return 0;
     }
-    if (!strcmp(st->path, "/h3/close-after")) {
-        const char *raw = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok";
-        st->close_after = true;
-        h3_respond(h, st, raw, strlen(raw));
-        return 0;
-    }
     ts_server *s = h->server;
     h3_job *job = calloc(1, sizeof *job);
     if (!job) return NGHTTP3_ERR_CALLBACK_FAILURE;
@@ -1310,8 +1302,6 @@ static int h3_http_stream_close(nghttp3_conn *http, int64_t stream_id, uint64_t 
         if ((*p)->id == stream_id) {
             h3_stream *st = *p;
             *p = st->next;
-            /* a little later, so the client has finished the transfer and the connection is idle */
-            if (st->close_after) h->close_at = h3_now() + 100 * NGTCP2_MILLISECONDS;
             h3_stream_free(st);
             break;
         }
@@ -1453,7 +1443,10 @@ static void h3_close(ts_server *s, h3_conn *h) {
     ngtcp2_ccerr_default(&err);
     ngtcp2_ccerr_set_application_error(&err, NGHTTP3_H3_NO_ERROR, NULL, 0);
     ngtcp2_ssize n = ngtcp2_conn_write_connection_close(h->quic, &ps.path, &pi, buf, sizeof buf, &err, h3_now());
-    if (n > 0) h3_send(s, h, buf, (size_t)n);
+    if (n > 0) {
+        h3_send(s, h, buf, (size_t)n);
+        atomic_fetch_add(&s->h3_closed, 1);
+    }
 }
 
 static h3_conn *h3_lookup(ts_server *s, const uint8_t *dcid, size_t dcid_len) {
@@ -1597,7 +1590,6 @@ static void *h3_main(void *arg) {
             h3_conn *h = *p;
             if (!h->dead && ngtcp2_conn_get_expiry(h->quic) <= now && ngtcp2_conn_handle_expiry(h->quic, now) != 0)
                 h->dead = true;
-            if (h->close_at && h->close_at <= now) h->close = true;
             if (!h->dead && h->close) h3_close(s, h);
             if (!h->dead && !h3_flush(s, h)) h3_close(s, h);
             if (h->dead) {
@@ -1607,7 +1599,6 @@ static void *h3_main(void *arg) {
             }
             ngtcp2_tstamp expiry = ngtcp2_conn_get_expiry(h->quic);
             if (expiry < next) next = expiry;
-            if (h->close_at && h->close_at < next) next = h->close_at;
             p = &h->next;
         }
         /* ts_server_h3_refuse_after: from now on the kernel answers with ICMP port unreachable */
@@ -1874,6 +1865,15 @@ void ts_server_h3_close_connections(ts_server *s) {
 uint32_t ts_server_h3_requests(const ts_server *s) {
 #if TS_HTTP3
     return atomic_load(&((ts_server *)s)->h3_requests);
+#else
+    (void)s;
+    return 0;
+#endif
+}
+
+uint32_t ts_server_h3_closed(const ts_server *s) {
+#if TS_HTTP3
+    return atomic_load(&((ts_server *)s)->h3_closed);
 #else
     (void)s;
     return 0;
