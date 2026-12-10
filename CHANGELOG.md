@@ -45,6 +45,14 @@ fixes without breaking changes.
   Schannel, SCP, proxies, cookies). See the
   [curl security page](https://curl.se/docs/security.html).
 
+### Known issues
+
+- With curl 8.24.0, an HTTP/3 connection whose first QUIC address fails (for
+  example IPv6) and whose next address works makes one extra full TLS
+  handshake instead of resuming the session. Requests still work.
+  [curl#24405](https://github.com/curl/curl/issues/24405),
+  [#36](https://github.com/sjapi/Gabriel/issues/36).
+
 ## [0.1.0] - 2026-12-07
 
 First release.

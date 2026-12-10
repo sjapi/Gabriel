@@ -65,7 +65,12 @@ in the repository.
 - **0-RTT** (sending a request inside the first handshake packet) is not used:
   such a request can be replayed by an attacker. TLS sessions are still
   resumed: a second connection to a host skips sending and checking the
-  certificate, but its handshake still takes one round trip.
+  certificate, but its handshake still takes one round trip. One limit of
+  curl 8.24.0: when the first QUIC address of a new connection fails (for
+  example IPv6) and the next one works, that connection makes one extra full
+  handshake instead of resuming
+  ([curl#24405](https://github.com/curl/curl/issues/24405),
+  [#36](https://github.com/sjapi/Gabriel/issues/36)).
 - **Alt-Svc.** ``Gabriel/HTTPVersion/automatic`` never switches to HTTP/3 on
   its own, even when a server announces it in an `Alt-Svc` header.
 
