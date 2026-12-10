@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # started by update-deps.yml: its pull requests start no workflow themselves
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
