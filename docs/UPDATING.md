@@ -150,6 +150,8 @@ output is in the pull request text.
 What is left for you: read the release notes (step 5), add the CHANGELOG
 line, push it to the branch, merge, and release (step 7).
 
-The repository setting "Allow GitHub Actions to create and approve pull
-requests" (Settings, Actions, General) must be on, or the workflow cannot open
-the pull request.
+Opening the pull request needs the repository setting "Allow GitHub Actions
+to create and approve pull requests" (Settings, Actions, General). While it is
+off, the workflow still pushes the branch and starts CI on it, and then opens
+an issue `Update <library> to <version>` (or updates the open one for that
+library) with a link to open the pull request by hand and a link to the CI run.

@@ -9,6 +9,11 @@ name: Dependency update
 #
 # Skipped for a library while a pull request for it is open, and for a version
 # whose pull request was closed (the maintainer decided against it).
+#
+# Opening a pull request needs the repository setting "Allow GitHub Actions to
+# create and approve pull requests". While it is off, the workflow pushes the
+# branch, starts CI on it and opens (or updates) an issue "Update <library> to
+# <version>" with the compare link instead.
 
 on:
   schedule:
@@ -34,7 +39,7 @@ jobs:
       contents: write # push the deps/ branch
       pull-requests: write # open the pull request
       actions: write # start CI on the branch
-      issues: read # find the CVE issues the update closes
+      issues: write # find the CVE issues it fixes; the fallback issue (see below)
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -73,6 +78,11 @@ jobs:
             if jq -e --arg b "$branch" --arg base "$BASE" 'any(.[]; .headRefName == $b and .baseRefName == $base)' "$RUNNER_TEMP/prs.json" >/dev/null; then
               echo "$lib $to: its pull request was closed before, skipped"; continue
             fi
+            title="Update $lib to $to"
+            issue=$(jq -r --arg t "Update $lib to " '[.[] | select(.title | startswith($t))][0] | "\(.number) \(.title)"' "$RUNNER_TEMP/issues.json")
+            if [ "${issue#* }" = "$title" ]; then
+              echo "$lib $to: issue #${issue%% *} already reports it, skipped"; continue
+            fi
             git checkout --quiet -B "$branch" "origin/$BASE"
             env "$(echo "$lib" | tr a-z A-Z)_TAG=$new" scripts/update-deps.sh "$lib"
             set +e
@@ -100,6 +110,21 @@ jobs:
               if [ -n "$closes" ]; then echo; echo "$closes"; fi
             } > "$RUNNER_TEMP/body.md"
             { echo "## Update $lib to $to"; cat "$RUNNER_TEMP/body.md"; } >> "$GITHUB_STEP_SUMMARY"
-            gh pr create --base "$BASE" --head "$branch" --title "Update $lib to $to" --body-file "$RUNNER_TEMP/body.md"
             gh workflow run ci.yml --ref "$branch"
+            if ! gh pr create --base "$BASE" --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md"; then
+              # most likely the setting above is off: report the branch in an issue
+              sleep 5; run=$(gh run list --workflow ci.yml --branch "$branch" --limit 1 --json url -q '.[0].url')
+              {
+                echo "The pull request could not be opened (is \"Allow GitHub Actions to create and approve pull requests\" off?). Open it from the branch \`$branch\`: https://github.com/$GH_REPO/compare/$BASE...$branch?expand=1"
+                echo
+                echo "CI on the branch (build and tests): ${run:-see the Actions tab}"
+                echo
+                sed 's/^Closes #/Fixes, once merged: #/' "$RUNNER_TEMP/body.md"
+              } > "$RUNNER_TEMP/issue.md"
+              if [ "$issue" != "null null" ]; then
+                gh issue edit "${issue%% *}" --title "$title" --body-file "$RUNNER_TEMP/issue.md"
+              else
+                gh issue create --title "$title" --body-file "$RUNNER_TEMP/issue.md"
+              fi
+            fi
           done 3< "$RUNNER_TEMP/newer"
