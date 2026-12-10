@@ -18,6 +18,8 @@ name: Dependency update
 on:
   schedule:
     - cron: "47 6 * * *" # 30 minutes after the CVE check
+  push: # dry run only, on this throwaway branch
+    branches: [dry-run/update-deps]
   workflow_dispatch:
     inputs:
       library:
