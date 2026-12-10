@@ -11,7 +11,9 @@ concurrency:
 
 # macos-26 is Apple silicon with Xcode 26 (Swift 6.2) as the default Xcode.
 # Artifacts/ is built once by the deps job and shared through the cache,
-# keyed on the pinned sources (deps.lock) and the build script.
+# keyed on the pinned sources (deps.lock) and the build script. To build it, the
+# deps job restores the newest .build-deps/ (the installed libraries without their
+# build folders), so build-deps.sh only builds the libraries whose pin changed.
 
 jobs:
   deps:
@@ -23,6 +25,14 @@ jobs:
         with:
           path: Artifacts
           key: deps-${{ hashFiles('deps.lock', 'scripts/build-deps.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          path: |
+            .build-deps
+            !.build-deps/*/*-build
+          key: build-deps-${{ hashFiles('deps.lock', 'scripts/build-deps.sh') }}
+          restore-keys: build-deps-
       # the submodules are only needed to build, so fetch them on a cache miss
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
