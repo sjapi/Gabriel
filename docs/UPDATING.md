@@ -141,11 +141,13 @@ branch, or with a title like `Update curl to 8.24.0`), and a version whose
 pull request was closed before. It never merges and never releases. It
 uses `GITHUB_TOKEN` with only the permissions it needs.
 
-A pull request opened with `GITHUB_TOKEN` starts no workflow, so the workflow
-starts CI itself (`ci.yml` has `workflow_dispatch` for this). The checks show
-on the pull request. If they do not, close and reopen the pull request: that
-starts CI. The CVE check workflow does not run for these pull requests; its
-output is in the pull request text.
+The workflows of a pull request opened with `GITHUB_TOKEN` do not start on
+their own: GitHub shows "Approve and run workflows" on the pull request, and
+CI and the CVE check run after a maintainer clicks it (closing and reopening
+the pull request also starts them). So that the result is there before that,
+the workflow also starts CI on the branch itself (`ci.yml` has
+`workflow_dispatch` for this); find that run in the Actions tab under CI, on
+the `deps/` branch.
 
 What is left for you: read the release notes (step 5), add the CHANGELOG
 line, push it to the branch, merge, and release (step 7).

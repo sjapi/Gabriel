@@ -3,9 +3,9 @@ name: Dependency update
 # When curl, OpenSSL, nghttp2, ngtcp2 or nghttp3 has a newer stable release than
 # deps.lock, opens one pull request for that library: scripts/update-deps.sh
 # <library> on the branch deps/<library>-<version>, with the CVE issues it fixes as
-# "Closes #N" lines. A pull request opened with GITHUB_TOKEN starts no workflow,
-# so this workflow starts CI on the branch itself; its checks show on the pull
-# request. It never merges and never releases. See docs/UPDATING.md.
+# "Closes #N" lines. The pull_request workflows of a pull request opened with
+# GITHUB_TOKEN wait for a maintainer's approval, so this workflow also starts CI
+# on the branch itself (workflow_dispatch). It never merges and never releases. See docs/UPDATING.md.
 #
 # Skipped for a library while a pull request for it is open, and for a version
 # whose pull request was closed (the maintainer decided against it).
@@ -102,7 +102,7 @@ jobs:
             {
               echo "Updates **$lib** from $from (\`$old\`) to $to (\`$new\`): \`scripts/update-deps.sh $lib\`."
               echo
-              echo "Opened by \`.github/workflows/update-deps.yml\`. It started CI on this branch; its checks show here. If they do not, close and reopen this pull request. Before merging, follow the checklist in [docs/UPDATING.md](https://github.com/$GH_REPO/blob/$BASE/docs/UPDATING.md): read the release notes, check the build options, update the CHANGELOG."
+              echo "Opened by \`.github/workflows/update-deps.yml\`. It started CI on this branch (Actions tab, workflow CI, branch \`$branch\`). The checks of this pull request wait for a maintainer: \"Approve and run workflows\" below, or close and reopen it. Before merging, follow the checklist in [docs/UPDATING.md](https://github.com/$GH_REPO/blob/$BASE/docs/UPDATING.md): read the release notes, check the build options, update the CHANGELOG."
               echo
               echo "CVE check on the new pins (exit $code: 0 clean, 1 CVEs found, 2 a source failed):"
               echo
