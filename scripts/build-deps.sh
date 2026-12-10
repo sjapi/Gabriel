@@ -227,17 +227,19 @@ echo "$SLICES" | while read -r slice arch target sdk minflag system; do
     build_ngtcp2 "$slice" "$sdk" "$minversion" "$system" "$arch"
     echo "==> $slice: curl"
     build_curl "$slice" "$sdk" "$minversion" "$system" "$arch"
-    libtool -static -o "$WORK/$slice/libopenssl.a" "$WORK/$slice/openssl/lib/libssl.a" \
-        "$WORK/$slice/openssl/lib/libcrypto.a" 2>/dev/null
-    libtool -static -o "$WORK/$slice/libngtcp2.a" "$WORK/$slice/ngtcp2/lib/libngtcp2.a" \
-        "$WORK/$slice/ngtcp2/lib/libngtcp2_crypto_ossl.a" 2>/dev/null
-    echo "==> $slice: hiding symbols"
     mkdir -p "$WORK/$slice/hidden"
-    hide_symbols "$WORK/$slice/libopenssl.a" "$WORK/$slice/hidden/libopenssl.a"
-    hide_symbols "$WORK/$slice/nghttp2/lib/libnghttp2.a" "$WORK/$slice/hidden/libnghttp2.a"
-    hide_symbols "$WORK/$slice/libngtcp2.a" "$WORK/$slice/hidden/libngtcp2.a"
-    hide_symbols "$WORK/$slice/nghttp3/lib/libnghttp3.a" "$WORK/$slice/hidden/libnghttp3.a"
-    hide_symbols "$WORK/$slice/curl/lib/libcurl.a" "$WORK/$slice/hidden/libcurl.a"
+    for lib in openssl nghttp2 ngtcp2 nghttp3 curl; do
+        out=$WORK/$slice/hidden/lib$lib.a
+        case $lib in
+        openssl) set -- "$WORK/$slice/openssl/lib/libcrypto.a" "$WORK/$slice/openssl/lib/libssl.a" ;;
+        ngtcp2) set -- "$WORK/$slice/ngtcp2/lib/libngtcp2.a" "$WORK/$slice/ngtcp2/lib/libngtcp2_crypto_ossl.a" ;;
+        *) set -- "$WORK/$slice/$lib/lib/lib$lib.a" ;;
+        esac
+        [ "$out" -nt "$1" ] && continue # hidden after the library was last built
+        echo "==> $slice: hiding the symbols of $lib"
+        libtool -static -o "$WORK/$slice/lib$lib.a" "$@" 2>/dev/null
+        hide_symbols "$WORK/$slice/lib$lib.a" "$out"
+    done
 done
 
 echo "$FAT" | while read -r slice a b; do
