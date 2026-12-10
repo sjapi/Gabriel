@@ -28,7 +28,7 @@
 #include <sys/socket.h>
 #include <time.h>
 
-#define GAB_VERSION "0.1.0"
+#define GAB_VERSION "0.2.0"
 #define WS_MAX_MESSAGE (16u << 20)    /* larger messages close the socket with 1009 */
 #define WS_CLOSE_TIMEOUT 2.0          /* seconds to wait for the server's CLOSE */
 #define WS_FRAGMENT (64u << 10)       /* messages are sent in frames of this size, so that

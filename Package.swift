@@ -6,11 +6,13 @@ import PackageDescription
 // attached to the GitHub release (scripts/release.sh builds them and writes these lines).
 // A checkout with Artifacts/ (scripts/build-deps.sh) uses those instead;
 // GABRIEL_LOCAL_DEPS=1 or =0 forces one or the other.
-let depsVersion = "0.1.0"
+let depsVersion = "0.2.0"
 let depsChecksums = [
-    "CCurl": "635c5c26254c3a856d41076baa4e40f07bd991c4a4eb3da424770db3b49c742d",
-    "COpenSSL": "89f76e3538ab1efd5a61439da61963fc156e5680dff065642ca0c169559dc485",
-    "CNghttp2": "a7f3271a98f121eb0248310772347ee7f99c2dc3250ba42c2992a45e0c99ace9",
+    "CCurl": "2fe05bf4dff3a5b6023f80881a9575cd4e4884cb2cb149e192a9deb286389b51",
+    "COpenSSL": "435934c81cdffedce3cf5e34ed3bd5791fa0613a4f9f1a9515825e8a2afa6ea2",
+    "CNghttp2": "63df4e27b910509e1d4592bb74b341dcbabdcf2a3e5c5c597152b2c3356ced84",
+    "CNgtcp2": "402c9e7e979d6fa27ec32a60cad56999b580a7f7252c8a7eae3955670c821ee3",
+    "CNghttp3": "f0fc21f7deb02136093afe428118c9446e1eb1462b6ec47ed42c882c090753b1",
 ]
 let localDeps = switch ProcessInfo.processInfo.environment["GABRIEL_LOCAL_DEPS"] {
 case "1": true
@@ -18,7 +20,7 @@ case "0": false
 default: FileManager.default.fileExists(atPath: Context.packageDirectory + "/Artifacts")
 }
 // HTTP/3 (QUIC) libraries: in Artifacts/, and in the releases that have their zips
-// (0.1.0 has none: its curl has no HTTP/3, and .http3 then uses HTTP/2)
+// (0.1.0 has none: its curl has no HTTP/3, and .http3 then uses HTTP/2; 0.2.0 has them)
 let quicDeps = ["CNgtcp2", "CNghttp3"].filter { localDeps || depsChecksums[$0] != nil }
 let quicTargets: [Target.Dependency] = quicDeps.map { .target(name: $0) }
 
