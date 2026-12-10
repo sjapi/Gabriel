@@ -111,15 +111,18 @@ release zips. A release is `scripts/release.sh X.Y.Z`: see [AGENTS.md](AGENTS.md
 ## Updating curl, OpenSSL, nghttp2, ngtcp2 and nghttp3
 
 ```sh
-scripts/update-deps.sh     # pins the five submodules to the latest GitHub release tags, writes deps.lock
-scripts/build-deps.sh      # rebuilds the xcframeworks
-swift test                 # host tests (set GABRIEL_OFFLINE=1 to skip the live TLS test)
+scripts/update-deps.sh --check  # lists the libraries that have a newer release
+scripts/update-deps.sh curl     # pins curl to its latest release tag, writes deps.lock
+scripts/build-deps.sh           # rebuilds curl only (and what is built on the changed library)
+swift test                      # host tests (set GABRIEL_OFFLINE=1 to skip the live TLS tests)
 xcodebuild test -scheme Gabriel-Package -destination 'platform=iOS Simulator,name=iPhone 17'
-git add Vendor deps.lock && git commit
+git add Vendor/curl deps.lock THIRD_PARTY_NOTICES.md && git commit
 ```
 
 A daily CVE check (`scripts/check-cves.py`) looks up the pinned versions in OSV and
 the projects' own advisories and opens an issue for each finding: see [SECURITY.md](SECURITY.md).
+A daily workflow opens a pull request for each library with a newer release.
+The whole procedure, with what to check before merging: [docs/UPDATING.md](docs/UPDATING.md).
 
 ## Usage
 

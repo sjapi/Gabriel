@@ -30,9 +30,10 @@ The Swift module is `GabrielNet` (`import GabrielNet`); its main type is
    nghttp3's own submodule `lib/sfparse`. `.gitmodules` sets `update = none` so
    SwiftPM does not clone the sources (2 GB with OpenSSL's own submodules) for
    package users; `--checkout` overrides it.
-2. `brew install cmake` then `scripts/build-deps.sh` (about 10 minutes; needed
-   once, and after `deps.lock` or the script changes). It writes `Artifacts/`.
-   Without it the package uses the release zips instead.
+2. `brew install cmake` then `scripts/build-deps.sh` (about 5 to 10 minutes the
+   first time). It writes `Artifacts/`. Run it again after `deps.lock` changes:
+   it builds again only the libraries whose pin changed and those built on them.
+   Without `Artifacts/` the package uses the release zips instead.
 3. `swift test` runs every test on macOS. `GABRIEL_OFFLINE=1 swift test` skips
    the one test that needs the internet.
 4. iOS: `xcodebuild test -scheme Gabriel-Package -destination 'platform=iOS Simulator,name=iPhone 17'`.
@@ -40,7 +41,8 @@ The Swift module is `GabrielNet` (`import GabrielNet`); its main type is
 5. `scripts/docs.sh` builds the docs and fails on any warning or undocumented
    public symbol. Run it after changing public API or articles.
 6. CI (`.github/workflows/ci.yml`) runs steps 2 to 5 on every push to `main` and
-   every pull request; `Artifacts/` is cached on `deps.lock` and `build-deps.sh`.
+   every pull request; `Artifacts/` is cached on `deps.lock` and `build-deps.sh`,
+   and `.build-deps/` is cached so that a new pin builds only what changed.
 
 ## Rules
 
@@ -76,7 +78,9 @@ nghttp2's GitHub advisories, merged by CVE id. Exit 0 clean, 1 CVEs found,
 update one issue per CVE, titled `CVE-XXXX-YYYY in <library> <version>`; pull
 requests only report. Its tests use recorded fixtures, no network:
 `python3 -m unittest discover -s scripts/tests`. A finding is fixed by
-`scripts/update-deps.sh` to the reported version or later.
+`scripts/update-deps.sh <library>` to the reported version or later.
+`.github/workflows/update-deps.yml` opens that pull request every day for each
+library with a newer release. Procedure and checklist: `docs/UPDATING.md`.
 
 ## Gotchas
 

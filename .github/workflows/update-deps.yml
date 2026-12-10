@@ -1,0 +1,130 @@
+name: Dependency update
+
+# When curl, OpenSSL, nghttp2, ngtcp2 or nghttp3 has a newer stable release than
+# deps.lock, opens one pull request for that library: scripts/update-deps.sh
+# <library> on the branch deps/<library>-<version>, with the CVE issues it fixes as
+# "Closes #N" lines. The pull_request workflows of a pull request opened with
+# GITHUB_TOKEN wait for a maintainer's approval, so this workflow also starts CI
+# on the branch itself (workflow_dispatch). It never merges and never releases. See docs/UPDATING.md.
+#
+# Skipped for a library while a pull request for it is open, and for a version
+# whose pull request was closed (the maintainer decided against it).
+#
+# Opening a pull request needs the repository setting "Allow GitHub Actions to
+# create and approve pull requests". While it is off, the workflow pushes the
+# branch, starts CI on it and opens (or updates) an issue "Update <library> to
+# <version>" with the compare link instead.
+
+on:
+  schedule:
+    - cron: "47 6 * * *" # 30 minutes after the CVE check
+  workflow_dispatch:
+    inputs:
+      library:
+        description: Only this library (curl, openssl, nghttp2, ngtcp2, nghttp3); empty for all
+        default: ""
+      tag:
+        description: This tag instead of the latest release (needs a library)
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: update-deps-${{ github.ref }}
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the deps/ branch
+      pull-requests: write # open the pull request
+      actions: write # start CI on the branch
+      issues: write # find the CVE issues it fixes; the fallback issue (see below)
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BASE: ${{ github.ref_name }}
+      LIBRARY: ${{ inputs.library }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Find newer releases
+        run: |
+          if [ -n "$LIBRARY" ]; then
+            [ -n "$TAG" ] || TAG=$(scripts/update-deps.sh --check | awk -v n="$LIBRARY" '$1 == n { print $3 }')
+            [ -n "$TAG" ] && echo "$LIBRARY $(awk -v n="$LIBRARY" '$1 == n { print $2 }' deps.lock) $TAG" > "$RUNNER_TEMP/newer"
+          else
+            scripts/update-deps.sh --check > "$RUNNER_TEMP/newer"
+          fi
+          touch "$RUNNER_TEMP/newer"
+          cat "$RUNNER_TEMP/newer"
+      - name: Open a pull request per library
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # for scripts/check-cves.py
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898729+github-actions[bot]@users.noreply.github.com"
+          gh pr list --state all --limit 1000 --json headRefName,baseRefName,state,title > "$RUNNER_TEMP/prs.json"
+          gh issue list --state open --limit 1000 --json number,title > "$RUNNER_TEMP/issues.json"
+          while read -r lib old new <&3; do
+            version() { echo "$1" | sed -E 's/^(curl-|openssl-|v)//; s/_/./g'; }
+            from=$(version "$old") to=$(version "$new")
+            branch="deps/$lib-$to"
+            # open: from this workflow, or by hand with the same title ("Update curl to 8.24.0")
+            if jq -e --arg p "deps/$lib-" --arg t "Update $lib to " \
+              'any(.[]; .state == "OPEN" and ((.headRefName | startswith($p)) or (.title | startswith($t))))' "$RUNNER_TEMP/prs.json" >/dev/null; then
+              echo "$lib: a pull request for it is open, skipped"; continue
+            fi
+            if jq -e --arg b "$branch" --arg base "$BASE" 'any(.[]; .headRefName == $b and .baseRefName == $base)' "$RUNNER_TEMP/prs.json" >/dev/null; then
+              echo "$lib $to: its pull request was closed before, skipped"; continue
+            fi
+            title="Update $lib to $to"
+            issue=$(jq -r --arg t "Update $lib to " '[.[] | select(.title | startswith($t))][0] | "\(.number) \(.title)"' "$RUNNER_TEMP/issues.json")
+            if [ "${issue#* }" = "$title" ]; then
+              echo "$lib $to: issue #${issue%% *} already reports it, skipped"; continue
+            fi
+            git checkout --quiet -B "$branch" "origin/$BASE"
+            env "$(echo "$lib" | tr a-z A-Z)_TAG=$new" scripts/update-deps.sh "$lib"
+            set +e
+            python3 -B scripts/check-cves.py > "$RUNNER_TEMP/cves.txt" 2>&1
+            code=$?
+            set -e
+            # the open CVE issues of this library that the new pins no longer have
+            # (only when every source could be read: exit 0 or 1)
+            closes=""
+            if [ "$code" -le 1 ]; then
+              closes=$(jq -r --arg s " in $lib " '.[] | select(.title | startswith("CVE-") and contains($s)) | "\(.number) \(.title | split(" ")[0])"' "$RUNNER_TEMP/issues.json" |
+                while read -r n cve; do grep -qw -- "$cve" "$RUNNER_TEMP/cves.txt" || echo "Closes #$n ($cve)"; done)
+            fi
+            git add "Vendor/$lib" deps.lock THIRD_PARTY_NOTICES.md
+            git commit --quiet -m "Update $lib to $to"
+            git push --quiet --force origin "$branch"
+            {
+              echo "Updates **$lib** from $from (\`$old\`) to $to (\`$new\`): \`scripts/update-deps.sh $lib\`."
+              echo
+              echo "Opened by \`.github/workflows/update-deps.yml\`. It started CI on this branch (Actions tab, workflow CI, branch \`$branch\`). The checks of this pull request wait for a maintainer: \"Approve and run workflows\" below, or close and reopen it. Before merging, follow the checklist in [docs/UPDATING.md](https://github.com/$GH_REPO/blob/$BASE/docs/UPDATING.md): read the release notes, check the build options, update the CHANGELOG."
+              echo
+              echo "CVE check on the new pins (exit $code: 0 clean, 1 CVEs found, 2 a source failed):"
+              echo
+              echo '```'; cat "$RUNNER_TEMP/cves.txt"; echo '```'
+              if [ -n "$closes" ]; then echo; echo "$closes"; fi
+            } > "$RUNNER_TEMP/body.md"
+            { echo "## Update $lib to $to"; cat "$RUNNER_TEMP/body.md"; } >> "$GITHUB_STEP_SUMMARY"
+            gh workflow run ci.yml --ref "$branch"
+            if ! gh pr create --base "$BASE" --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md"; then
+              # most likely the setting above is off: report the branch in an issue
+              sleep 5; run=$(gh run list --workflow ci.yml --branch "$branch" --limit 1 --json url -q '.[0].url')
+              {
+                echo "The pull request could not be opened (is \"Allow GitHub Actions to create and approve pull requests\" off?). Open it from the branch \`$branch\`: https://github.com/$GH_REPO/compare/$BASE...$branch?expand=1"
+                echo
+                echo "CI on the branch (build and tests): ${run:-see the Actions tab}"
+                echo
+                sed 's/^Closes #/Fixes, once merged: #/' "$RUNNER_TEMP/body.md"
+              } > "$RUNNER_TEMP/issue.md"
+              if [ "$issue" != "null null" ]; then
+                gh issue edit "${issue%% *}" --title "$title" --body-file "$RUNNER_TEMP/issue.md"
+              else
+                gh issue create --title "$title" --body-file "$RUNNER_TEMP/issue.md"
+              fi
+            fi
+          done 3< "$RUNNER_TEMP/newer"
