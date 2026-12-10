@@ -17,9 +17,9 @@ let user: User = try await api.get("users/42")
 ``Gabriel/Response/httpVersion`` is 30 when HTTP/3 answered.
 
 > Important: HTTP/3 needs the ngtcp2 and nghttp3 libraries (the `CNgtcp2` and
-> `CNghttp3` xcframeworks). The 0.1.0 release does not include them. With it,
-> or with a `main` that still downloads the 0.1.0 zips, `.http3` falls back to
-> ``Gabriel/HTTPVersion/automatic`` without an error: requests use HTTP/2.
+> `CNghttp3` xcframeworks). The releases include them since 0.2.0. With the
+> 0.1.0 zips, `.http3` falls back to ``Gabriel/HTTPVersion/automatic``
+> without an error: requests use HTTP/2.
 > `Gabriel.version` names `ngtcp2` and `nghttp3` when HTTP/3 is available.
 
 ## How the fallback works

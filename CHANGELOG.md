@@ -12,6 +12,8 @@ fixes without breaking changes.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Added
 
 - HTTP/3 over QUIC: `Gabriel.HTTPVersion.http3` (C: `GAB_HTTP_3`) tries QUIC
@@ -19,6 +21,13 @@ fixes without breaking changes.
   no answer within 100-200 ms. `.automatic` is unchanged and never uses QUIC.
 - ngtcp2 and nghttp3, built from pinned sources like the other libraries, as
   the new `CNgtcp2` and `CNghttp3` xcframeworks. The CVE check covers them.
+- A daily CVE check of the pinned libraries (`scripts/check-cves.py`, OSV and
+  each project's own advisories) that opens one issue per CVE; see
+  [SECURITY.md](SECURITY.md).
+- A daily workflow that opens a pull request for each pinned library with a
+  newer release, and [docs/UPDATING.md](docs/UPDATING.md) with the whole
+  procedure. `scripts/update-deps.sh curl` updates one library, and
+  `scripts/build-deps.sh` builds again only what changed.
 
 ### Changed
 
@@ -75,5 +84,6 @@ First release.
 - Documentation at https://sjapi.github.io/Gabriel/ and benchmarks against
   URLSession in [Benchmarks](Benchmarks/README.md).
 
-[Unreleased]: https://github.com/sjapi/Gabriel/compare/0.1.0...HEAD
+[Unreleased]: https://github.com/sjapi/Gabriel/compare/0.2.0...HEAD
+[0.2.0]: https://github.com/sjapi/Gabriel/compare/0.1.0...0.2.0
 [0.1.0]: https://github.com/sjapi/Gabriel/releases/tag/0.1.0

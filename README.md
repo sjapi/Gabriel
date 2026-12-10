@@ -66,8 +66,8 @@ networking stack, so it gets none of the system's networking policy:
 - **HTTP/3** is used only with `httpVersion = .http3` (QUIC first, HTTP/2 over
   TCP as the fallback). URLSession also discovers it through `Alt-Svc` headers
   and DNS HTTPS records; Gabriel does not. It needs the `CNgtcp2` and `CNghttp3`
-  xcframeworks, which the 0.1.0 release does not have: until a release that
-  includes them, `.http3` falls back to HTTP/2 without an error.
+  xcframeworks, which the releases have since 0.2.0 (with 0.1.0, `.http3`
+  falls back to HTTP/2 without an error).
 - **TLS algorithms.** OpenSSL is built with what HTTPS servers use today: TLS 1.2
   and 1.3 with AES, ChaCha20-Poly1305, RSA, ECDSA and Ed25519. To keep the app
   small it has no SM2, SM3, SM4, GOST, ARIA, Camellia, SEED, 3DES, RC4 or DSA,
@@ -85,7 +85,7 @@ In Xcode: File > Add Package Dependencies, `https://github.com/sjapi/Gabriel`.
 In `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.1.0")),
+.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.2.0")),
 // target dependency
 .product(name: "GabrielNet", package: "Gabriel"),   // or "CGabriel" for the C API
 ```

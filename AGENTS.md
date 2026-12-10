@@ -62,7 +62,7 @@ The Swift module is `GabrielNet` (`import GabrielNet`); its main type is
 `Package.swift` takes curl, OpenSSL, nghttp2, ngtcp2 and nghttp3 from `Artifacts/` when that
 folder exists, otherwise from the zips on the GitHub release `depsVersion`
 (what app developers get; ngtcp2 and nghttp3 only from releases that have
-their zips, 0.1.0 has none). `GABRIEL_LOCAL_DEPS=1` forces `Artifacts/`,
+their zips, from 0.2.0 on; 0.1.0 has none). `GABRIEL_LOCAL_DEPS=1` forces `Artifacts/`,
 `GABRIEL_LOCAL_DEPS=0` forces the release zips. CI builds `Artifacts/`, so it
 tests the local build. Releasing: add a `CHANGELOG.md` section, then
 `scripts/release.sh X.Y.Z` (semver, no "v"); it prints the remaining steps.
