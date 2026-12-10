@@ -259,7 +259,8 @@ func eventually(_ seconds: Double = 20, _ condition: () -> Bool) -> Bool {
         #expect(socket.error == GAB_OK)
         #expect(socket.code == 4000)
         #expect(socket.reason == "bye")
-        #expect(server.lastCloseCode == 4000)
+        // the client reports the close once its echo is written; the server reads it a moment later
+        #expect(eventually { server.lastCloseCode == 4000 }, "the client echoed the CLOSE")
         #expect(socket.events == ["open", "close"])
     }
 
