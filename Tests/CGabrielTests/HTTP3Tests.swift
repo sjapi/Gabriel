@@ -259,19 +259,33 @@ struct HTTP3Tests {
     @Test func serverClosingMidRequest() {
         let client = client()
         _ = client.fetch(server.url("/get"))
-        let waiting = client.start(server.url("/delay/1000"))
+        let waiting = [client.start(server.url("/delay/1000")), client.start(server.url("/delay/1000"))]
+        #expect(eventually { server.h3Requests == 3 }, "both requests reached the server")
+        server.closeQUICConnections()
+        // neither has a response yet: both are sent again on a new connection, whether
+        // curl meets the closed connection on a read or on a write (ngtcp2: ERR_DRAINING)
+        for r in waiting {
+            #expect(r.wait())
+            #expect(r.error == GAB_OK, "\(r.message)")
+            #expect(r.text == "ok")
+        }
+        let next = client.fetch(server.url("/get"))
+        #expect(next.error == GAB_OK, "\(next.message)")
+        #expect(next.httpVersion == 30 && next.metrics.reused_connection)
+        #expect(server.h3Connections == 2)
+    }
+
+    @Test func requestAnsweredByClosingTheConnectionFails() {
+        let client = client()
+        _ = client.fetch(server.url("/get"))
         let closed = client.fetch(server.url("/h3/close"))
-        // the request that the server answered by closing: curl's next write meets
-        // the closed connection (ngtcp2: ERR_DRAINING)
-        #expect(closed.error == GAB_ERR_SEND, "\(closed.message)")
-        // the other one had no response yet: curl sends it again on a new connection
-        #expect(waiting.wait())
-        #expect(waiting.error == GAB_OK, "\(waiting.message)")
-        #expect(waiting.text == "ok")
+        // curl sends it once more on a new connection, which the server closes too
+        #expect(closed.error == GAB_ERR_RECEIVE, "\(closed.message)")
+        #expect(server.h3Connections == 2)
         let next = client.fetch(server.url("/get"))
         #expect(next.error == GAB_OK, "\(next.message)")
         #expect(next.httpVersion == 30)
-        #expect(server.h3Connections == 2)
+        #expect(server.h3Connections == 3)
     }
 
     // MARK: TLS

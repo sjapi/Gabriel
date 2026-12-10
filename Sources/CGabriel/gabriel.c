@@ -102,6 +102,7 @@ typedef struct transfer {
     uint64_t bytes_received;
     char error[CURL_ERROR_SIZE];
     char trust_failure[CURL_ERROR_SIZE]; /* GAB_HTTP_3: an attempt failed on an untrusted certificate or pin */
+    bool retried;                   /* GAB_HTTP_3: sent again after a write met a closed connection */
     ws_socket *ws;                  /* non-NULL for a WebSocket */
 } transfer;
 
@@ -966,6 +967,25 @@ static int ws_service(gab_client *c) {
     return ms < 0 ? 0 : ms > 1000 ? 1000 : (int)ms;
 }
 
+/* GAB_HTTP_3: curl sends a request again on a new connection when the reused connection
+ * it waits on turns out to be closed before any of the response arrived, but only when it
+ * notices on a read. When the server closes a QUIC connection with several requests on it,
+ * the first one to read the CONNECTION_CLOSE is sent again; the others meet the draining
+ * connection on a write and fail with CURLE_SEND_ERROR. Sends those again too, once, on
+ * the same terms. Returns whether the transfer runs again. */
+static bool retry_on_new_connection(gab_client *c, transfer *t, CURLcode result) {
+    if (c->http_version != GAB_HTTP_3 || result != CURLE_SEND_ERROR || t->retried) return false;
+    long connects = -1, header_bytes = -1;
+    curl_easy_getinfo(t->easy, CURLINFO_NUM_CONNECTS, &connects);
+    curl_easy_getinfo(t->easy, CURLINFO_HEADER_SIZE, &header_bytes);
+    if (connects != 0 || header_bytes != 0 || t->bytes_received || t->response_delivered) return false;
+    t->retried = true;
+    clear_headers(t);
+    t->error[0] = '\0';
+    curl_multi_remove_handle(c->multi, t->easy);
+    return curl_multi_add_handle(c->multi, t->easy) == CURLM_OK;
+}
+
 static transfer *find_running(gab_client *c, gab_task id) {
     for (transfer *t = c->running; t; t = t->next)
         if (t->id == id) return t;
@@ -1044,6 +1064,8 @@ static void *network_main(void *arg) {
                 CURLcode result = msg->data.result;
                 if (t->ws) {
                     ws_complete(c, t, result);
+                } else if (retry_on_new_connection(c, t, result)) {
+                    continue;
                 } else {
                     /* with GAB_HTTP_3 curl returns the QUIC attempt's error (timeout, refused,
                        send error) when both attempts failed; one that failed on trust says more */

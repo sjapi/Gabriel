@@ -69,6 +69,8 @@ struct ts_server {
     pthread_t h3_thread;
     atomic_uint h3_accepted;
     atomic_uint h3_resumed;        /* QUIC handshakes that resumed a TLS session */
+    atomic_uint h3_requests;       /* requests received over HTTP/3 */
+    atomic_bool h3_close_all;      /* ts_server_h3_close_connections: close every connection */
     int h3_wake[2];                /* a worker writes a byte when it finishes */
     int h3_workers;                /* running jobs, guarded by lock */
     struct h3_job *h3_done;        /* finished jobs, guarded by lock */
@@ -1242,6 +1244,7 @@ static int h3_end_stream(nghttp3_conn *http, int64_t stream_id, void *user, void
     h3_conn *h = user;
     h3_stream *st = stream_user;
     if (!st) return 0;
+    atomic_fetch_add(&h->server->h3_requests, 1);
     if (!strcmp(st->path, "/h3/reset")) {
         ngtcp2_conn_shutdown_stream(h->quic, 0, stream_id, NGHTTP3_H3_INTERNAL_ERROR);
         return 0;
@@ -1574,6 +1577,8 @@ static void *h3_main(void *arg) {
     while (!atomic_load(&s->stopping)) {
         /* timers, pending writes and closes of every connection */
         ngtcp2_tstamp now = h3_now(), next = now + NGTCP2_SECONDS;
+        if (atomic_exchange(&s->h3_close_all, false))
+            for (h3_conn *h = s->h3_conns; h; h = h->next) h->close = true;
         for (h3_conn **p = &s->h3_conns; *p;) {
             h3_conn *h = *p;
             if (!h->dead && ngtcp2_conn_get_expiry(h->quic) <= now && ngtcp2_conn_handle_expiry(h->quic, now) != 0)
@@ -1842,6 +1847,24 @@ void ts_server_h3_refuse_after(ts_server *s, int ms) {
 }
 
 void ts_server_set_tls_delay(ts_server *s, int ms) { atomic_store(&s->tls_delay_ms, ms); }
+
+void ts_server_h3_close_connections(ts_server *s) {
+#if TS_HTTP3
+    atomic_store(&s->h3_close_all, true);
+    if (s->h3) (void)!write(s->h3_wake[1], "x", 1);
+#else
+    (void)s;
+#endif
+}
+
+uint32_t ts_server_h3_requests(const ts_server *s) {
+#if TS_HTTP3
+    return atomic_load(&((ts_server *)s)->h3_requests);
+#else
+    (void)s;
+    return 0;
+#endif
+}
 
 uint32_t ts_server_h3_resumed(const ts_server *s) {
 #if TS_HTTP3

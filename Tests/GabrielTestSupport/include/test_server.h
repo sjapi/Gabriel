@@ -67,6 +67,11 @@ uint16_t ts_server_port(const ts_server *server);
 uint32_t ts_server_h3_connections(const ts_server *server);
 /* QUIC connections whose TLS handshake resumed an earlier session. */
 uint32_t ts_server_h3_resumed(const ts_server *server);
+/* HTTP/3 requests received so far. */
+uint32_t ts_server_h3_requests(const ts_server *server);
+/* Closes every open QUIC connection at once (CONNECTION_CLOSE, H3_NO_ERROR), like a
+ * server that goes away without GOAWAY. */
+void ts_server_h3_close_connections(ts_server *server);
 /* TCP connections accepted so far. */
 uint32_t ts_server_connections(const ts_server *server);
 /* TLS connections that resumed an earlier session. */
