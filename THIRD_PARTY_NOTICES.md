@@ -9,7 +9,7 @@ for known vulnerabilities; see [SECURITY.md](SECURITY.md).
 
 | Library | Version | License | Vendored file |
 |---|---|---|---|
-| curl | `curl-8_23_0` (`3163ec0`) | curl license (MIT/X derivative) | [Vendor/curl/COPYING](Vendor/curl/COPYING) |
+| curl | `curl-8_24_0` (`e84766b`) | curl license (MIT/X derivative) | [Vendor/curl/COPYING](Vendor/curl/COPYING) |
 | openssl | `openssl-4.1.1` (`e6d19b7`) | Apache License 2.0 | [Vendor/openssl/LICENSE.txt](Vendor/openssl/LICENSE.txt) |
 | nghttp2 | `v1.71.0` (`80dcb81`) | MIT | [Vendor/nghttp2/COPYING](Vendor/nghttp2/COPYING) |
 | ngtcp2 | `v1.26.0` (`6a22a4d`) | MIT | [Vendor/ngtcp2/COPYING](Vendor/ngtcp2/COPYING) |
