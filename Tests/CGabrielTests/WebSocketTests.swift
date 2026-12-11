@@ -259,7 +259,8 @@ func eventually(_ seconds: Double = 20, _ condition: () -> Bool) -> Bool {
         #expect(socket.error == GAB_OK)
         #expect(socket.code == 4000)
         #expect(socket.reason == "bye")
-        #expect(server.lastCloseCode == 4000)
+        // the client reports the close once its echo is written; the server reads it a moment later
+        #expect(eventually { server.lastCloseCode == 4000 }, "the client echoed the CLOSE")
         #expect(socket.events == ["open", "close"])
     }
 
@@ -399,12 +400,14 @@ func eventually(_ seconds: Double = 20, _ condition: () -> Bool) -> Bool {
     }
 
     @Test func pingIntervalKeepsAnAnsweringSocketOpen() {
-        let client = Client(pingInterval: 0.1)
+        // each PONG is due one interval after its PING: keep that well above how long a
+        // busy CI machine can leave the server's thread waiting (as in pingsGoBetweenFragmentsOfALargeMessage)
+        let client = Client(pingInterval: 1)
         let socket = client.openSocket(server.wsURL("/ws"))
         #expect(socket.waitOpen())
-        usleep(600_000)
+        // the second PING goes out only after the first one's PONG arrived
+        #expect(eventually { server.pings >= 2 }, "PINGs reach the server")
         #expect(!socket.isClosed)
-        #expect(server.pings >= 3, "PINGs reach the server")
         client.send(socket, "still here")
         #expect(socket.waitMessages(1))
     }

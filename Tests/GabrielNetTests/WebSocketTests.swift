@@ -192,13 +192,15 @@ extension Server {
     }
 
     @Test func pingIntervalKeepsAnAnsweringSocketOpen() async throws {
-        let api = Gabriel(baseURL: server.url("/")) { $0.webSocketPingInterval = 0.1 }
+        // each PONG is due one interval after its PING: keep that well above how long a
+        // busy CI machine can leave the server's thread waiting
+        let api = Gabriel(baseURL: server.url("/")) { $0.webSocketPingInterval = 1 }
         let socket = try await api.webSocket("ws")
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(server.pings >= 2, "PINGs reach the server")
+        // the second PING goes out only after the first one's PONG arrived
+        #expect(await eventually { server.pings >= 2 }, "PINGs reach the server")
         try await socket.send("alive")
         var iterator = socket.messages.makeAsyncIterator()
         #expect(try await iterator.next() == .text("alive"))
-        #expect(socket.closeCode == nil)
+        #expect(socket.closeCode == nil, "\(socket.closeReason ?? "")")
     }
 }

@@ -32,7 +32,7 @@
  *   /ws-reject         401 instead of a WebSocket handshake
  *
  * HTTP/2-only routes (/h2/rst, /h2/refuse, /h2/goaway, ...) and HTTP/3-only routes
- * (/h3/reset, /h3/close, /h3/close-after) are listed in test_server.c.
+ * (/h3/reset, /h3/close) are listed in test_server.c.
  */
 #ifndef GABRIEL_TEST_SERVER_H
 #define GABRIEL_TEST_SERVER_H
@@ -67,6 +67,13 @@ uint16_t ts_server_port(const ts_server *server);
 uint32_t ts_server_h3_connections(const ts_server *server);
 /* QUIC connections whose TLS handshake resumed an earlier session. */
 uint32_t ts_server_h3_resumed(const ts_server *server);
+/* HTTP/3 requests received so far. */
+uint32_t ts_server_h3_requests(const ts_server *server);
+/* CONNECTION_CLOSE frames sent so far: QUIC connections the server has closed. */
+uint32_t ts_server_h3_closed(const ts_server *server);
+/* Closes every open QUIC connection at once (CONNECTION_CLOSE, H3_NO_ERROR), like a
+ * server that goes away without GOAWAY. */
+void ts_server_h3_close_connections(ts_server *server);
 /* TCP connections accepted so far. */
 uint32_t ts_server_connections(const ts_server *server);
 /* TLS connections that resumed an earlier session. */
