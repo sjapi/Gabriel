@@ -72,13 +72,15 @@ extension Gabriel {
 
         /// One field of a multipart/form-data body.
         public struct Part: Sendable {
-            /// Form field name.
+            /// Form field name. `"`, CR and LF are sent percent-encoded, as browsers do, and
+            /// so are the other control characters (`%00` for NUL).
             public var name: String
             /// Field content.
             public var data: Data
-            /// File name shown to the server; makes the part a file.
+            /// File name shown to the server; makes the part a file. Encoded like ``name``.
             public var filename: String?
-            /// Content type; files default to `application/octet-stream`.
+            /// Content type; files default to `application/octet-stream`. A control
+            /// character other than tab (CR, LF, NUL, ...) fails the request with `.invalidArgument`.
             public var contentType: String?
 
             /// Creates a field or, with a file name, a file.
@@ -297,7 +299,7 @@ extension Gabriel {
             request.setValue("application/x-www-form-urlencoded", forHeader: "Content-Type")
         case .multipart(let parts):
             let boundary = "gabriel-\(UUID().uuidString)"
-            request.body = multipartBody(parts, boundary: boundary)
+            request.body = try multipartBody(parts, boundary: boundary)
             request.setValue("multipart/form-data; boundary=\(boundary)", forHeader: "Content-Type")
         case .data(let data, let contentType):
             request.body = data
@@ -405,14 +407,29 @@ func preferredLanguagesHeader() -> String? {
         .joined(separator: ", ")
 }
 
-private func multipartBody(_ parts: [Gabriel.Body.Part], boundary: String) -> Data {
-    func quoted(_ s: String) -> String { s.replacingOccurrences(of: "\"", with: "%22").replacingOccurrences(of: "\r\n", with: " ") }
+private func multipartBody(_ parts: [Gabriel.Body.Part], boundary: String) throws -> Data {
+    // as the HTML form encoding does (RFC 7578 4.2) for '"', CR and LF: a lone CR or LF would
+    // end the header line; other control characters (NUL, ...) are encoded the same way
+    func quoted(_ s: String) -> String {
+        var out = ""
+        for scalar in s.unicodeScalars {
+            if scalar == "\"" || scalar.value < 0x20 || scalar.value == 0x7F {
+                out += String(format: "%%%02X", scalar.value)
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
     var data = Data()
     for part in parts {
         var head = "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(quoted(part.name))\""
         if let filename = part.filename { head += "; filename=\"\(quoted(filename))\"" }
         head += "\r\n"
         if let type = part.contentType ?? (part.filename != nil ? "application/octet-stream" : nil) {
+            guard isFieldValue(type) else {
+                throw Gabriel.Error(.invalidArgument, "multipart content type holds a control character")
+            }
             head += "Content-Type: \(type)\r\n"
         }
         data.append(Data((head + "\r\n").utf8))
