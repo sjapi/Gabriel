@@ -15,6 +15,13 @@ fixes without breaking changes.
 The next release is 0.3.0, not 0.2.1: the changes below under "Changed" can
 break code that built or worked with 0.2.0.
 
+### Added
+
+- Server-sent events: `Gabriel.events(_:query:headers:)` returns the events of a
+  `text/event-stream` response as a `Gabriel.EventStream`, an async sequence of
+  `Gabriel.ServerSentEvent` that also keeps the last event ID and the reconnection
+  time the server asked for.
+
 ### Changed
 
 - Header values with CR, LF or another control character but tab, header names or

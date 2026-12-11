@@ -178,4 +178,49 @@ private func json(_ text: String, status: Int = 200) -> Gabriel.Response {
         try await other.close(code: 4000, reason: "logged out")
         #expect(other.closeCode == 4000)
     }
+
+    @Test func serverSentEvents() async throws {
+        let seen = Recorder()
+        let api = Gabriel(baseURL: url) {
+            $0.transport = { request in
+                seen.add(request)
+                if request.value(forHeader: "Last-Event-ID") == nil {
+                    return Gabriel.Response(headers: ["Content-Type": "text/event-stream"],
+                                            body: Data("event: goal\nid: 1\ndata: 1-0\n\ndata: half time\nid: 2\n\nretry: 10\n\n".utf8))
+                }
+                throw CancellationError()   // the second round of the article's loop ends the test
+            }
+        }
+
+        var printed: [String] = []
+        for try await event in try await api.events("live/scores") {
+            switch event.type {
+            case "goal": printed.append("Goal: \(event.data)")
+            default: printed.append(event.data)
+            }
+        }
+        #expect(printed == ["Goal: 1-0", "half time"])
+
+        var lastID: String?
+        var wait = Duration.seconds(3)
+        while !Task.isCancelled {
+            let headers = lastID.map { ["Last-Event-ID": $0] } ?? [:]
+            do {
+                let events = try await api.events("live/scores", headers: headers)
+                defer { lastID = events.lastEventID; wait = events.retry ?? wait }
+                for try await event in events {
+                    printed.append(event.data)
+                }
+            } catch is CancellationError {
+                break
+            } catch {
+                printed.append("Stream failed: \(error)")
+            }
+            try await Task.sleep(for: wait)
+        }
+        #expect(lastID == "2")
+        #expect(wait == .milliseconds(10))
+        #expect(printed == ["Goal: 1-0", "half time", "1-0", "half time"])
+        #expect(seen.requests.last?.value(forHeader: "Last-Event-ID") == "2")
+    }
 }
