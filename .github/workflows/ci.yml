@@ -57,6 +57,10 @@ jobs:
       # cooperative pool, so each module runs in its own process.
       - run: GABRIEL_OFFLINE=1 swift test --filter CGabrielTests
       - run: GABRIEL_OFFLINE=1 swift test --filter GabrielNetTests
+      # the NoHTTP3 trait links CCurlNoHTTP3 (in Artifacts/ since build-deps.sh builds it);
+      # HTTP3UnavailableTests then runs and the HTTP/3 tests are skipped
+      - run: GABRIEL_OFFLINE=1 swift test --traits NoHTTP3 --filter CGabrielTests
+      - run: GABRIEL_OFFLINE=1 swift test --traits NoHTTP3 --filter GabrielNetTests
 
   ios:
     needs: deps

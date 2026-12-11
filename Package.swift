@@ -22,7 +22,13 @@ default: FileManager.default.fileExists(atPath: Context.packageDirectory + "/Art
 // HTTP/3 (QUIC) libraries: in Artifacts/, and in the releases that have their zips
 // (0.1.0 has none: its curl has no HTTP/3, and .http3 then uses HTTP/2; 0.2.0 has them)
 let quicDeps = ["CNgtcp2", "CNghttp3"].filter { localDeps || depsChecksums[$0] != nil }
-let quicTargets: [Target.Dependency] = quicDeps.map { .target(name: $0) }
+// The trait NoHTTP3 swaps curl for one built without ngtcp2 and nghttp3: the app is
+// about 0.36 MB smaller and .http3 uses HTTP/2. The default trait HTTP3 keeps them.
+// When both are on (two packages in one app ask differently), both archives are
+// passed to the linker; it takes curl from one of them and never loads the other.
+let noHTTP3Curl = localDeps || depsChecksums["CCurlNoHTTP3"] != nil
+let http3: TargetDependencyCondition? = noHTTP3Curl ? .when(traits: ["HTTP3"]) : nil
+let quicTargets: [Target.Dependency] = quicDeps.map { .target(name: $0, condition: http3) }
 
 func dependency(_ name: String) -> Target {
     localDeps
@@ -34,8 +40,12 @@ func dependency(_ name: String) -> Target {
         )
 }
 
-let binaries = (["CCurl", "COpenSSL", "CNghttp2"] + quicDeps).map(dependency)
-let curlDeps: [Target.Dependency] = ["CCurl", "COpenSSL", "CNghttp2"] + quicTargets
+let binaries = (["CCurl", "COpenSSL", "CNghttp2"] + quicDeps + (noHTTP3Curl ? ["CCurlNoHTTP3"] : [])).map(dependency)
+let curlDeps: [Target.Dependency] = [.target(name: "CCurl", condition: http3), "COpenSSL", "CNghttp2"] + quicTargets
+    + (noHTTP3Curl ? [.target(name: "CCurlNoHTTP3", condition: .when(traits: ["NoHTTP3"]))] : [])
+// With neither trait on no curl is linked, and curl.h would come from the SDK: gabriel.c
+// stops with a clear #error unless GAB_CURL is defined.
+let curlDefine: BuildSettingCondition? = noHTTP3Curl ? .when(traits: ["HTTP3", "NoHTTP3"]) : nil
 let testServerDeps: [Target.Dependency] = ["COpenSSL", "CNghttp2"] + quicTargets
 
 let package = Package(
@@ -45,6 +55,11 @@ let package = Package(
         .library(name: "CGabriel", targets: ["CGabriel"]),
         .library(name: "GabrielNet", targets: ["GabrielNet"]),
     ],
+    traits: [
+        .trait(name: "HTTP3", description: "HTTP/3 over QUIC (ngtcp2 and nghttp3). On by default."),
+        .trait(name: "NoHTTP3", description: "A curl without HTTP/3, about 0.36 MB smaller; .http3 uses HTTP/2."),
+        .default(enabledTraits: ["HTTP3"]),
+    ],
     targets: binaries + [
         // C API: one network thread driving libcurl's multi interface.
         .target(
@@ -53,6 +68,7 @@ let package = Package(
             // privacy manifest for the C code and the libraries it links, so it
             // reaches the app with either product
             resources: [.copy("PrivacyInfo.xcprivacy")],
+            cSettings: [.define("GAB_CURL", curlDefine)],
             linkerSettings: [
                 .linkedLibrary("z"),
                 .linkedFramework("CoreFoundation"),

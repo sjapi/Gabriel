@@ -21,6 +21,11 @@ break code that built or worked with 0.2.0.
   `text/event-stream` response as a `Gabriel.EventStream`, an async sequence of
   `Gabriel.ServerSentEvent` that also keeps the last event ID and the reconnection
   time the server asked for.
+- The package trait `NoHTTP3`: turned on in place of the default `HTTP3`
+  trait (by a package that depends on Gabriel in its `Package.swift`; Xcode
+  projects cannot choose traits), it links a curl built without ngtcp2 and nghttp3 (the new
+  `CCurlNoHTTP3` xcframework). The app is about 0.36 MB smaller (0.16 MB
+  compressed), and `.http3` works like `.automatic`. See the HTTP/3 article.
 
 ### Changed
 
@@ -62,6 +67,11 @@ break code that built or worked with 0.2.0.
 - A client makes its WebSocket multi handle only for its first WebSocket, so an
   HTTP-only client uses one fewer curl multi handle and socket pair and does
   not poll it.
+- OpenSSL is built without finite-field Diffie-Hellman (DHE), CMAC and
+  source file names in its errors: about 0.15 MB less in an iOS app.
+  Servers that offer only DHE key exchange, and no ECDHE, can no longer be
+  reached. URLSession cannot reach them either by default: Apple's App
+  Transport Security requires ECDHE key exchange.
 
 ### Fixed
 

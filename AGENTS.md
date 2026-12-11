@@ -63,7 +63,10 @@ The Swift module is `GabrielNet` (`import GabrielNet`); its main type is
 folder exists, otherwise from the zips on the GitHub release `depsVersion`
 (what app developers get; ngtcp2 and nghttp3 only from releases that have
 their zips, from 0.2.0 on; 0.1.0 has none). `GABRIEL_LOCAL_DEPS=1` forces `Artifacts/`,
-`GABRIEL_LOCAL_DEPS=0` forces the release zips. CI builds `Artifacts/`, so it
+`GABRIEL_LOCAL_DEPS=0` forces the release zips. The package trait `NoHTTP3`
+(in place of the default `HTTP3`) links `CCurlNoHTTP3`, a curl built without
+ngtcp2 and nghttp3, instead of `CCurl`; `swift test --traits NoHTTP3` tests it
+(the HTTP/3 tests are then skipped). CI builds `Artifacts/`, so it
 tests the local build. Releasing: add a `CHANGELOG.md` section, then
 `scripts/release.sh X.Y.Z` (semver, no "v"); it prints the remaining steps.
 
@@ -88,6 +91,8 @@ library with a newer release. Procedure and checklist: `docs/UPDATING.md`.
   `Artifacts/` exists. `scripts/build-deps.sh` clears that cache; after
   creating or deleting `Artifacts/` any other way, run `swift package purge-cache`
   (or set `GABRIEL_LOCAL_DEPS`).
+- `Artifacts/` built before the `NoHTTP3` trait has no `CCurlNoHTTP3.xcframework`,
+  and the package does not resolve: run `scripts/build-deps.sh` again.
 - `.build` caches absolute paths. After moving the folder: `rm -rf .build`.
 - `swift package dump-symbol-graph` exits non-zero on the test bundle; the
   library graphs are still written (`scripts/docs.sh` relies on that).

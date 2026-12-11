@@ -76,3 +76,26 @@ in the repository.
 
 Like every Gabriel connection, QUIC uses BSD sockets and none of the system's
 network policy, such as Low Data Mode; see <doc:AppleLimits>.
+
+## Leaving HTTP/3 out
+
+An app that never asks for `.http3` can leave ngtcp2 and nghttp3 out and be
+about 0.36 MB smaller (0.16 MB in the download). From 0.3.0 on, a package
+that depends on Gabriel in its own `Package.swift` can turn on the `NoHTTP3`
+trait in place of the default `HTTP3` one:
+
+```swift
+.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.3.0"),
+         traits: ["NoHTTP3"])
+```
+
+The app then links a curl built without HTTP/3, and `.http3` works like
+``Gabriel/HTTPVersion/automatic`` (HTTP/2) without an error. Turn on exactly
+one of the two traits: with none, the build stops with the error "Gabriel
+needs the HTTP3 or NoHTTP3 trait"; with both (two packages in one app ask
+differently), the linker takes curl from one of the two builds, so `.http3`
+may or may not use QUIC.
+
+An Xcode project that adds Gabriel with File > Add Package Dependencies
+cannot choose package traits (Xcode 26.3 has no setting for them), so it
+always gets the default `HTTP3` trait.
