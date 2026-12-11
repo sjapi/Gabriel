@@ -12,6 +12,12 @@ fixes without breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- A client makes its WebSocket multi handle only for its first WebSocket, so an
+  HTTP-only client uses one fewer curl multi handle and socket pair and does
+  not poll it.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

@@ -82,6 +82,20 @@ extension Server {
         #expect(try await iterator.next() == .data(big))
     }
 
+    @Test func firstWebSocketOnAnIdleHTTPClientConnectsAndEchoes() async throws {
+        // the WebSocket multi handle is made only for the first WebSocket: the network
+        // thread must pick it up while it waits on the HTTP multi alone
+        let api = Gabriel(baseURL: server.url("/"))
+        #expect(try await api.get("get").status == 200)
+        try await Task.sleep(for: .milliseconds(300))   // the network thread is idle in curl_multi_poll
+        let socket = try await api.webSocket("ws")
+        #expect(socket.response.status == 101)
+        try await socket.send("after http")
+        var iterator = socket.messages.makeAsyncIterator()
+        #expect(try await iterator.next() == .text("after http"))
+        #expect(try await api.get("get").status == 200)   // HTTP still works with both multi handles
+    }
+
     @Test func rejectedHandshakeThrowsTheStatus() async throws {
         let api = Gabriel(baseURL: server.url("/"))
         await #expect { try await api.webSocket("ws-reject") } throws: { error in

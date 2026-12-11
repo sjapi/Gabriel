@@ -108,7 +108,9 @@ typedef struct transfer {
 
 struct gab_client {
     CURLM *multi;                  /* HTTP transfers, limited per host */
-    CURLM *ws_multi;               /* WebSockets: each needs its own connection, so no limit */
+    CURLM *ws_multi;               /* WebSockets: each needs its own connection, so no limit.
+                                      Network thread only: made for the first WebSocket, so a
+                                      client without one never runs or polls it */
     pthread_t thread;
     pthread_mutex_t lock;
 
@@ -1037,6 +1039,7 @@ static void *network_main(void *arg) {
             configure(c, t);
             t->next = c->running;
             c->running = t;
+            if (t->ws && !c->ws_multi) c->ws_multi = curl_multi_init();
             if (curl_multi_add_handle(t->ws ? c->ws_multi : c->multi, t->easy) != CURLM_OK)
                 finish(c, t, GAB_ERR_INTERNAL, "could not add transfer");
         }
@@ -1052,7 +1055,7 @@ static void *network_main(void *arg) {
         }
 
         CURLM *multis[2] = {c->multi, c->ws_multi};
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < 2 && multis[i]; i++) {
             int still_running = 0;
             curl_multi_perform(multis[i], &still_running);
             CURLMsg *msg;
@@ -1088,10 +1091,12 @@ static void *network_main(void *arg) {
         /* wait on the HTTP multi, with the WebSocket multi's sockets and timer added */
         int timeout = ws_service(c);
         long ws_timeout = -1;
-        curl_multi_timeout(c->ws_multi, &ws_timeout);
-        if (ws_timeout >= 0 && ws_timeout < timeout) timeout = (int)ws_timeout;
         unsigned int fd_count = 0;
-        curl_multi_waitfds(c->ws_multi, NULL, 0, &fd_count);
+        if (c->ws_multi) {
+            curl_multi_timeout(c->ws_multi, &ws_timeout);
+            if (ws_timeout >= 0 && ws_timeout < timeout) timeout = (int)ws_timeout;
+            curl_multi_waitfds(c->ws_multi, NULL, 0, &fd_count);
+        }
         if (fd_count > c->wait_cap) {
             c->wait_cap = fd_count * 2;
             c->wait_fds = realloc(c->wait_fds, c->wait_cap * sizeof *c->wait_fds);
@@ -1114,10 +1119,7 @@ gab_client *gab_client_create(const gab_config *config) {
     gab_config cfg = config ? *config : gab_config_default();
     gab_client *c = calloc(1, sizeof *c);
     c->multi = curl_multi_init();
-    c->ws_multi = curl_multi_init();
-    if (!c->multi || !c->ws_multi) {
-        curl_multi_cleanup(c->multi);
-        curl_multi_cleanup(c->ws_multi);
+    if (!c->multi) {
         free(c);
         return NULL;
     }
