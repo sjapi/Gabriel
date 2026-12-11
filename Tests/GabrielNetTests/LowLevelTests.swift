@@ -120,6 +120,14 @@ func eventually(_ seconds: Double = 20, _ condition: () -> Bool) async -> Bool {
         #expect(Date().timeIntervalSince(started) < 20)
     }
 
+    @Test(arguments: [0, 1, 16384, 16385, 300000])
+    func bufferedBodyIsByteExact(size: Int) async throws {
+        // 300000 bytes arrive in many chunks from curl, each appended straight to the body
+        let response = try await client.data(for: Gabriel.Request(url: server.url("/bytes/\(size)")))
+        #expect(response.status == 200)
+        #expect(response.body == pattern(size))
+    }
+
     @Test func concurrentRequestsWithTaskGroup() async throws {
         let paths = (0..<20).map { "/bytes/\(100 + $0)" }
         let sizes = try await withThrowingTaskGroup(of: Int.self) { group in
