@@ -414,11 +414,13 @@ private final class Call: @unchecked Sendable {
         pending?.resume(returning: r)
     }
 
-    fileprivate func didReceive(_ data: Data) {
+    /// `bytes` lives only during the call: it is copied once, into the stream or the body.
+    fileprivate func didReceive(_ bytes: UnsafeRawBufferPointer) {
         if let streaming {
-            streaming.yield(data)
+            streaming.yield(Data(bytes))
         } else {
-            lock.withLock { body.append(data) }
+            guard let start = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            lock.withLock { body.append(start, count: bytes.count) }
         }
     }
 
@@ -470,7 +472,7 @@ extension Gabriel.Response {
 }
 
 private func callOnData(_ context: UnsafeMutableRawPointer?, _ data: UnsafeRawPointer?, _ length: Int) {
-    call(context).didReceive(Data(bytes: data!, count: length))
+    call(context).didReceive(UnsafeRawBufferPointer(start: data, count: length))
 }
 
 private func callOnComplete(_ context: UnsafeMutableRawPointer?, _ error: gab_error, _ message: UnsafePointer<CChar>?,
