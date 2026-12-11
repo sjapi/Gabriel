@@ -147,17 +147,30 @@ final class Recorder: @unchecked Sendable {
     init(monitor: OverlapMonitor? = nil) { self.monitor = monitor }
 
     var task: gab_task = 0
-    private(set) var events: [String] = []
-    private(set) var status = 0
-    private(set) var httpVersion = 0
-    private(set) var url = ""
-    private(set) var headers: [(String, String)] = []
-    private(set) var body = Data()
-    private(set) var chunks = 0
-    private(set) var error: gab_error?
-    private(set) var message = ""
-    private(set) var metrics = gab_metrics()
-    private(set) var completions = 0
+    private var _events: [String] = []
+    private var _status: Int = 0
+    private var _httpVersion: Int = 0
+    private var _url: String = ""
+    private var _headers: [(String, String)] = []
+    private var _body: Data = Data()
+    private var _chunks: Int = 0
+    private var _error: gab_error? = nil
+    private var _message: String = ""
+    private var _metrics: gab_metrics = gab_metrics()
+    private var _completions: Int = 0
+
+    // read under the lock: the callbacks write these on the network thread
+    var events: [String] { lock.withLock { _events } }
+    var status: Int { lock.withLock { _status } }
+    var httpVersion: Int { lock.withLock { _httpVersion } }
+    var url: String { lock.withLock { _url } }
+    var headers: [(String, String)] { lock.withLock { _headers } }
+    var body: Data { lock.withLock { _body } }
+    var chunks: Int { lock.withLock { _chunks } }
+    var error: gab_error? { lock.withLock { _error } }
+    var message: String { lock.withLock { _message } }
+    var metrics: gab_metrics { lock.withLock { _metrics } }
+    var completions: Int { lock.withLock { _completions } }
 
     var text: String { String(decoding: body, as: UTF8.self) }
 
@@ -181,11 +194,11 @@ final class Recorder: @unchecked Sendable {
                     (String(cString: p.headers[i].name), String(cString: p.headers[i].value))
                 }
                 r.lock.withLock {
-                    r.events.append("response")
-                    r.status = Int(p.status)
-                    r.httpVersion = Int(p.http_version)
-                    r.url = String(cString: p.url)
-                    r.headers = headers
+                    r._events.append("response")
+                    r._status = Int(p.status)
+                    r._httpVersion = Int(p.http_version)
+                    r._url = String(cString: p.url)
+                    r._headers = headers
                 }
                 r.leave()
             },
@@ -193,9 +206,9 @@ final class Recorder: @unchecked Sendable {
                 let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
                 r.enter()
                 r.lock.withLock {
-                    if r.events.last != "data" { r.events.append("data") }
-                    r.body.append(data!.assumingMemoryBound(to: UInt8.self), count: length)
-                    r.chunks += 1
+                    if r._events.last != "data" { r._events.append("data") }
+                    r._body.append(data!.assumingMemoryBound(to: UInt8.self), count: length)
+                    r._chunks += 1
                 }
                 r.leave()
             },
@@ -203,11 +216,11 @@ final class Recorder: @unchecked Sendable {
                 let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
                 r.enter()
                 r.lock.withLock {
-                    r.events.append("complete")
-                    r.error = error
-                    r.message = message.map { String(cString: $0) } ?? ""
-                    r.metrics = metrics!.pointee
-                    r.completions += 1
+                    r._events.append("complete")
+                    r._error = error
+                    r._message = message.map { String(cString: $0) } ?? ""
+                    r._metrics = metrics!.pointee
+                    r._completions += 1
                 }
                 r.leave()
                 r.done.signal()

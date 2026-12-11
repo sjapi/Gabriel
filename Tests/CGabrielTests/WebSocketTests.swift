@@ -11,17 +11,27 @@ final class SocketRecorder: @unchecked Sendable {
     private let arrived = DispatchSemaphore(value: 0)
 
     var task: gab_task = 0
-    private(set) var events: [String] = []
-    private(set) var status = 0
-    private(set) var httpVersion = 0
-    private(set) var messages: [(type: gab_ws_type, data: Data)] = []
-    private(set) var error: gab_error?
-    private(set) var code = 0
-    private(set) var reason = ""
-    private(set) var closes = 0
+    private var _events: [String] = []
+    private var _status: Int = 0
+    private var _httpVersion: Int = 0
+    private var _messages: [(type: gab_ws_type, data: Data)] = []
+    private var _error: gab_error? = nil
+    private var _code: Int = 0
+    private var _reason: String = ""
+    private var _closes: Int = 0
 
-    var texts: [String] { lock.withLock { messages.map { String(decoding: $0.data, as: UTF8.self) } } }
-    var isClosed: Bool { lock.withLock { closes > 0 } }
+    // read under the lock: the callbacks write these on the network thread
+    var events: [String] { lock.withLock { _events } }
+    var status: Int { lock.withLock { _status } }
+    var httpVersion: Int { lock.withLock { _httpVersion } }
+    var messages: [(type: gab_ws_type, data: Data)] { lock.withLock { _messages } }
+    var error: gab_error? { lock.withLock { _error } }
+    var code: Int { lock.withLock { _code } }
+    var reason: String { lock.withLock { _reason } }
+    var closes: Int { lock.withLock { _closes } }
+
+    var texts: [String] { lock.withLock { _messages.map { String(decoding: $0.data, as: UTF8.self) } } }
+    var isClosed: Bool { lock.withLock { _closes > 0 } }
 
     func waitOpen(_ seconds: Double = 10) -> Bool { opened.wait(timeout: .now() + seconds) == .success }
     func waitClose(_ seconds: Double = 10) -> Bool { closed.wait(timeout: .now() + seconds) == .success }
@@ -29,10 +39,10 @@ final class SocketRecorder: @unchecked Sendable {
     /// Waits until `count` messages arrived in total.
     func waitMessages(_ count: Int, _ seconds: Double = 10) -> Bool {
         let deadline = DispatchTime.now() + seconds
-        while lock.withLock({ messages.count < count && closes == 0 }) {
+        while lock.withLock({ _messages.count < count && _closes == 0 }) {
             if arrived.wait(timeout: deadline) == .timedOut { return false }
         }
-        return lock.withLock { messages.count >= count }
+        return lock.withLock { _messages.count >= count }
     }
 
     var callbacks: gab_ws_callbacks {
@@ -41,9 +51,9 @@ final class SocketRecorder: @unchecked Sendable {
             on_open: { ctx, response in
                 let r = Unmanaged<SocketRecorder>.fromOpaque(ctx!).takeUnretainedValue()
                 r.lock.withLock {
-                    r.events.append("open")
-                    r.status = Int(response!.pointee.status)
-                    r.httpVersion = Int(response!.pointee.http_version)
+                    r._events.append("open")
+                    r._status = Int(response!.pointee.status)
+                    r._httpVersion = Int(response!.pointee.http_version)
                 }
                 r.opened.signal()
             },
@@ -51,19 +61,19 @@ final class SocketRecorder: @unchecked Sendable {
                 let r = Unmanaged<SocketRecorder>.fromOpaque(ctx!).takeUnretainedValue()
                 let bytes = length == 0 ? Data() : Data(bytes: data!, count: length)
                 r.lock.withLock {
-                    if r.events.last != "message" { r.events.append("message") }
-                    r.messages.append((type, bytes))
+                    if r._events.last != "message" { r._events.append("message") }
+                    r._messages.append((type, bytes))
                 }
                 r.arrived.signal()
             },
             on_close: { ctx, error, code, reason in
                 let r = Unmanaged<SocketRecorder>.fromOpaque(ctx!).takeUnretainedValue()
                 r.lock.withLock {
-                    r.events.append("close")
-                    r.error = error
-                    r.code = Int(code)
-                    r.reason = reason.map { String(cString: $0) } ?? ""
-                    r.closes += 1
+                    r._events.append("close")
+                    r._error = error
+                    r._code = Int(code)
+                    r._reason = reason.map { String(cString: $0) } ?? ""
+                    r._closes += 1
                 }
                 r.closed.signal()
                 r.arrived.signal()
