@@ -1179,13 +1179,23 @@ static bool is_token(const char *s) {
     return true;
 }
 
-/* Whether the request's headers can be sent as they are: names are tokens, values field values. */
+/* Whether a header must not be sent empty: next to curl's own Content-Length, an empty
+ * Content-Length or Transfer-Encoding leaves the body's framing to each reader (request
+ * smuggling), and an empty Host breaks the request. */
+static bool needs_value(const gab_header *h) {
+    return !h->value[strspn(h->value, " \t")] &&
+           (!strcasecmp(h->name, "Host") || !strcasecmp(h->name, "Content-Length") ||
+            !strcasecmp(h->name, "Transfer-Encoding"));
+}
+
+/* Whether the request's headers can be sent as they are: names are tokens, values field values,
+ * and Host, Content-Length and Transfer-Encoding not blank. */
 static bool headers_valid(const gab_request *request) {
     if (request->header_count && !request->headers) return false;
     for (size_t i = 0; i < request->header_count; i++) {
         const gab_header *h = &request->headers[i];
         if (!h->name || !h->value) continue; /* skipped by header_list */
-        if (!is_token(h->name) || !is_field_value(h->value)) return false;
+        if (!is_token(h->name) || !is_field_value(h->value) || needs_value(h)) return false;
     }
     return true;
 }
@@ -1199,7 +1209,10 @@ static struct curl_slist *header_list(const gab_request *request, bool *has_cont
         if (!strcasecmp(h->name, "Content-Type")) *has_content_type = true;
         size_t n = strlen(h->name) + strlen(h->value) + 3;
         char *line = malloc(n);
-        snprintf(line, n, "%s: %s", h->name, h->value);
+        /* "Name:" with only blanks after it would make curl remove the header (and leave out its
+         * own header of that name); "Name;" sends it empty, which is the same value once trimmed */
+        if (h->value[strspn(h->value, " \t")]) snprintf(line, n, "%s: %s", h->name, h->value);
+        else snprintf(line, n, "%s;", h->name);
         list = curl_slist_append(list, line);
         free(line);
     }

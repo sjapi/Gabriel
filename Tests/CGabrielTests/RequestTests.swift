@@ -32,6 +32,22 @@ import Testing
         #expect(r.text.contains("Accept: text/plain"))
     }
 
+    @Test func emptyHeaderValuesAreSent() {
+        // curl reads "Accept:" as "remove the header"; an empty value must still be sent
+        let r = client.fetch(server.url("/headers"), headers: [("X-Empty", ""), ("Accept", "")])
+        #expect(r.text.contains("X-Empty: \r\n") || r.text.contains("X-Empty:\r\n"), "\(r.text)")
+        #expect(r.text.contains("Accept:"), "\(r.text)")
+        #expect(!r.text.contains("*/*"))
+    }
+
+    @Test func blankHeaderValuesAreSentEmpty() {
+        // "Accept:  " would also make curl remove the header and leave out its own Accept
+        let r = client.fetch(server.url("/headers"), headers: [("X-Blank", "  "), ("Accept", " \t")])
+        #expect(r.text.contains("X-Blank: \r\n") || r.text.contains("X-Blank:\r\n"), "\(r.text)")
+        #expect(r.text.contains("Accept:"), "\(r.text)")
+        #expect(!r.text.contains("*/*"))
+    }
+
     @Test func tabsInHeaderValuesAndUserAgentsAreSent() {
         let tabbed = Client(userAgent: "Demo\t1.0")
         let r = tabbed.fetch(server.url("/headers"), headers: [("X-Tab", "a\tb")])
