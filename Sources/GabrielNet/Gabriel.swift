@@ -31,7 +31,8 @@ public final class Gabriel: @unchecked Sendable {
         public var transport: Transport?
 
         /// `User-Agent` header; nil sends "Gabriel/<version>". A control character other
-        /// than tab (CR, LF, NUL, ...) makes every network request throw `.invalidArgument`.
+        /// than tab (CR, LF, NUL, ...) makes every request throw `.invalidArgument`, also
+        /// one sent to a stub ``transport``.
         public var userAgent: String?
         /// PEM bundle that replaces the system trust store.
         public var caFile: String?
@@ -129,8 +130,9 @@ public final class Gabriel: @unchecked Sendable {
     }
 
     /// Throws `.invalidArgument` for what the C core refuses or a NUL would cut short: a
-    /// method or header name that is not an HTTP token, or a header value or user agent
-    /// with a control character other than tab. Runs before a stub transport as well, so
+    /// method or header name that is not an HTTP token, a header value or user agent
+    /// with a control character other than tab, or a blank `Host`, `Content-Length` or
+    /// `Transfer-Encoding`. Runs before a stub transport as well, so
     /// tests catch what would fail on the network. WebSockets ignore the method.
     func validate(_ request: Request, method checksMethod: Bool = true) throws {
         if let agent = configuration.userAgent, !isFieldValue(agent) {
@@ -146,6 +148,12 @@ public final class Gabriel: @unchecked Sendable {
             }
             guard isFieldValue(header.value) else {   // the value may be a secret: not in the message
                 throw Error(.invalidArgument, "the value of header \(header.name) holds a control character")
+            }
+            if header.value.allSatisfy({ $0 == " " || $0 == "\t" }),
+               ["Host", "Content-Length", "Transfer-Encoding"].contains(where: {
+                   $0.caseInsensitiveCompare(header.name) == .orderedSame
+               }) {
+                throw Error(.invalidArgument, "the header \(header.name) is empty")
             }
         }
     }
@@ -193,7 +201,10 @@ extension Gabriel {
     public struct Header: Sendable, Equatable {
         /// Header name, compared case-insensitively.
         public var name: String
-        /// Header value.
+        /// Header value. An empty value, or one of only spaces and tabs, is sent as an
+        /// empty header, in place of a header of that name that the network layer adds
+        /// itself; for `Host`, `Content-Length` and `Transfer-Encoding` it is refused
+        /// with `.invalidArgument`.
         public var value: String
 
         /// Creates a header.

@@ -29,6 +29,19 @@ break code that built or worked with 0.2.0.
   lone CR or LF could add lines to the part's header). Other control characters,
   NUL included, are percent-encoded too. A part `contentType` with a control
   character other than tab fails the request with `.invalidArgument`.
+- A header whose value is empty, or only spaces and tabs, is now sent as an empty
+  header (`X-Name:`), in Swift and in C (`gab_header`). Before, curl read such a
+  header as "remove this header": it was not sent, and curl also left out its own
+  header of that name. So `""` for `Accept`, `Expect` or `User-Agent` used to
+  remove curl's `Accept: */*`, `Expect: 100-continue` or user agent line; now it
+  sends that header with an empty value. The empty header still takes the place
+  of curl's own header of that name, so `Expect: ""` still keeps curl from sending
+  `Expect: 100-continue`. An empty `Host`, `Content-Length` or `Transfer-Encoding`
+  is refused (`.invalidArgument`; C: `gab_client_start` and `gab_ws_open` return
+  0): it would break the request, or send a second, empty framing header next to
+  curl's own `Content-Length`. There is no longer a way to remove a header that
+  curl adds on its own. A header you set yourself is left out by not setting it,
+  or with `Request.setValue(nil, forHeader:)`.
 - A client makes its WebSocket multi handle only for its first WebSocket, so an
   HTTP-only client uses one fewer curl multi handle and socket pair and does
   not poll it.

@@ -96,6 +96,15 @@ import Testing
         #expect(r.completions == 0)
     }
 
+    // an empty framing header next to curl's own Content-Length is ambiguous; an empty Host breaks the request
+    @Test(arguments: [("Content-Length", ""), ("transfer-encoding", " "), ("Host", "\t"), ("HOST", "")])
+    func blankFramingAndHostHeadersAreRejected(name: String, value: String) {
+        let r = client.start(server.url("/headers"), headers: [(name, value)])
+        #expect(r.task == 0)
+        usleep(50_000)
+        #expect(r.completions == 0)
+    }
+
     @Test(arguments: ["GET /x HTTP/1.1\r\nX-Injected: yes\r\n", "GET\n", "GE T", "GET:"])
     func methodsThatAreNotTokensAreRejected(method: String) {
         let r = client.start(server.url("/method"), method: method)

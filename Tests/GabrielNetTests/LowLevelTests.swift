@@ -147,6 +147,19 @@ func eventually(_ seconds: Double = 20, _ condition: () -> Bool) async -> Bool {
         }
     }
 
+    @Test(arguments: ["Content-Length", "Transfer-Encoding", "host"])
+    func blankFramingAndHostHeadersAreRefused(name: String) async throws {
+        let api = Gabriel(baseURL: server.url("/"))
+        for value in ["", " \t"] {
+            await #expect { try await api.post("post", body: .data(Data("x".utf8)), headers: [name: value]) } throws: {
+                ($0 as? Gabriel.Error)?.kind == .invalidArgument
+            }
+        }
+        await #expect { try await api.webSocket("ws", headers: [name: ""]) } throws: {
+            ($0 as? Gabriel.Error)?.kind == .invalidArgument
+        }
+    }
+
     @Test func methodWithNULIsRefused() async throws {
         await #expect { try await client.data(for: Gabriel.Request(method: "GET\0 /x", url: server.url("/get"))) } throws: {
             ($0 as? Gabriel.Error)?.kind == .invalidArgument
