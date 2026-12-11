@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 // Gabriel against URLSession: latency, throughput, CPU and memory, interleaved in one process.
-// macOS: swift run -c release gabriel-perf local|remote. Simulator: xcodebuild test with TEST_RUNNER_PERF_PART.
-// Local server: server/start.sh.
+// macOS: swift run -c release gabriel-perf local|remote. Simulator or phone: xcodebuild test with
+// TEST_RUNNER_PERF_PART. Local server: server/start.sh (with the Mac's LAN IP for a phone).
 import Foundation
 import PackageDescription
 

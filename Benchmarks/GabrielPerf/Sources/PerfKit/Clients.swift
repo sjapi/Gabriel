@@ -6,10 +6,22 @@ import Security
 enum Settings {
     static let timeout: TimeInterval = 30
     static let connectionsPerHost = 6
-    /// PEM of the local test CA. Set on macOS, where the CA is not in the system store:
-    /// Gabriel gets it as `caFile`, URLSession as the only anchor in a trust delegate.
-    /// In the simulator the CA is added to the keychain instead, and both use the system.
-    static let caFile = ProcessInfo.processInfo.environment["PERF_CA"]
+    /// The local test CA, which is not in the system store: Gabriel gets it as `caFile`,
+    /// URLSession as the only anchor in a trust delegate. PERF_CA is the path of its PEM (macOS);
+    /// PERF_CA_BASE64 is its DER in base64 on one line, for a phone or simulator that cannot read
+    /// the Mac's files. Without either, both clients use the system store.
+    static let caFile: String? = {
+        let env = ProcessInfo.processInfo.environment
+        if let path = env["PERF_CA"] { return path }
+        guard let base64 = env["PERF_CA_BASE64"], Data(base64Encoded: base64) != nil else { return nil }
+        var lines = ["-----BEGIN CERTIFICATE-----"]
+        var rest = Substring(base64)
+        while !rest.isEmpty { lines.append(String(rest.prefix(64))); rest = rest.dropFirst(64) }
+        lines.append("-----END CERTIFICATE-----")
+        let path = NSTemporaryDirectory() + "perf-ca.pem"
+        guard (try? (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)) != nil else { return nil }
+        return path
+    }()
 
     static func urlSessionConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
@@ -88,7 +100,7 @@ final class URLSessionClient: NSObject, Client, URLSessionDelegate, @unchecked S
                              delegate: Settings.anchors == nil ? nil : self, delegateQueue: nil)
     }
 
-    /// Only with PERF_CA: trusts the local test CA, still checking the chain and the host name.
+    /// Only with PERF_CA or PERF_CA_BASE64: trusts the local test CA, still checking the chain and the host name.
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
         -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         guard let anchors = Settings.anchors, let trust = challenge.protectionSpace.serverTrust else {

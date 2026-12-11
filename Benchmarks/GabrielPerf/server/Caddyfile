@@ -1,5 +1,6 @@
 # Local server for gabriel-perf: plain HTTP/1.1 on 8080, TLS with HTTP/1.1, HTTP/2 and
-# HTTP/3 on 8443 (TCP and UDP). Started by server/start.sh, which sets PERF_DIR.
+# HTTP/3 on 8443 (TCP and UDP). Started by server/start.sh, which sets PERF_DIR and, for a
+# phone on the same Wi-Fi, PERF_BIND=0.0.0.0. Any host name or IP in the certificate works.
 {
 	auto_https off
 	admin off
@@ -10,13 +11,13 @@
 		protocols h1
 	}
 }
-http://127.0.0.1:8080 {
-	bind 127.0.0.1
+http://:8080 {
+	bind {$PERF_BIND:127.0.0.1}
 	root * {$PERF_DIR}/www
 	file_server
 }
-https://127.0.0.1:8443 {
-	bind 127.0.0.1
+https://:8443 {
+	bind {$PERF_BIND:127.0.0.1}
 	tls {$PERF_DIR}/certs/cert.pem {$PERF_DIR}/certs/key.pem
 	root * {$PERF_DIR}/www
 	file_server
