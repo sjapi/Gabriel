@@ -112,7 +112,9 @@ typedef struct gab_request {
     const void *body;                /**< request body or NULL; copied when the request starts */
     size_t body_length;              /**< body size in bytes */
     double timeout;                  /**< whole transfer, seconds; 0: no limit */
-    uint32_t max_redirects;          /**< 0: redirects are returned, not followed */
+    uint32_t max_redirects;          /**< 0: redirects are returned, not followed. A request to an
+                                          https URL never follows one to http: it fails with
+                                          GAB_ERR_PROTOCOL */
 } gab_request;
 
 /** A request with no body, a 60 s timeout and up to 10 redirects. */

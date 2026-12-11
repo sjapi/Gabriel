@@ -228,7 +228,9 @@ extension Gabriel {
         public var body: Data?
         /// Whole transfer, seconds; 0 means no limit.
         public var timeout: TimeInterval = 60
-        /// 0 returns redirects instead of following them.
+        /// 0 returns redirects instead of following them. A request to an `https` URL
+        /// never follows a redirect to `http`: it throws `.protocolError`, so that its
+        /// headers are not sent unencrypted.
         public var maxRedirects: Int = 10
 
         /// Creates a request with a 60 s timeout that follows up to 10 redirects.

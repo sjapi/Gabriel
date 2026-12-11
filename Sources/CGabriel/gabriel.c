@@ -789,7 +789,10 @@ static void configure(gab_client *c, transfer *t) {
     }
 
     curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(e, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+    /* a request that started on https never follows a redirect to plain http: headers
+     * curl keeps on a redirect (all but Authorization and Cookie, which it drops for
+     * another origin), such as an API key, would go out unencrypted */
+    curl_easy_setopt(e, CURLOPT_REDIR_PROTOCOLS_STR, strncasecmp(t->url, "https:", 6) ? "http,https" : "https");
     curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_body);
     curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, ""); /* every decoder built in */
     if (c->http_version == GAB_HTTP_1_1) {
