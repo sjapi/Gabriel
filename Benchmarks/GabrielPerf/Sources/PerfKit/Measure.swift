@@ -113,7 +113,8 @@ struct Stats {
         let protos = protocols.sorted { $0.value > $1.value }.map { "\($0.key) x\($0.value)" }.joined(separator: ", ")
         var s = "BENCH \(label) | \(client) | wall p50 \(f(percentile(runWall, 0.5), 2)) p95 \(f(percentile(runWall, 0.95), 2)) ms"
         if !samples.isEmpty {
-            s += " | each p50 \(f(percentile(samples, 0.5), 3)) p95 \(f(percentile(samples, 0.95), 3)) ms (n \(samples.count))"
+            s += " | each p50 \(f(percentile(samples, 0.5), 3)) p95 \(f(percentile(samples, 0.95), 3))"
+            s += " p99 \(f(percentile(samples, 0.99), 3)) max \(f(samples.max(), 3)) ms (n \(samples.count))"
         }
         s += " | cpu p50 \(f(percentile(runCPU, 0.5), 2)) ms, \(f(percentile(cpuPerRequest, 0.5), 0)) us/req"
         s += " | csw/req \(f(percentile(switches, 0.5), 1))"

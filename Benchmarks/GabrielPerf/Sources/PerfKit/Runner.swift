@@ -36,7 +36,8 @@ public final class Runner {
 
     private func wanted(_ group: String) -> Bool {
         guard let only = env["PERF_ONLY"] else { return true }
-        return only.split(separator: ",").contains { group.contains($0) }
+        // "h1 warm" selects the h1 group and, inside it, only the warm scenario
+        return only.split(separator: ",").contains { group.contains($0) || $0.hasPrefix(group + " ") }
     }
 
     private func clients(_ names: [String]) -> [String] {
