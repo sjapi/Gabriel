@@ -176,12 +176,14 @@ public final class Gabriel: @unchecked Sendable {
 
     /// Low level: returns once the response head arrives (with an empty body);
     /// the body follows as a stream. Leaving the stream early cancels the transfer.
+    /// The stream keeps the client alive until it ends.
     public func stream(for request: Request) async throws -> (Response, AsyncThrowingStream<Data, Swift.Error>) {
         try Task.checkCancellation()
         try validate(request)
         let (body, bodyContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
         let call = Call(client: try client(), streaming: bodyContinuation)
-        bodyContinuation.onTermination = { _ in call.cancel() }
+        // releasing the client would cancel the transfer, so the body keeps it alive
+        bodyContinuation.onTermination = { _ in withExtendedLifetime(self) { call.cancel() } }
         let response = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 call.responseContinuation = continuation

@@ -46,6 +46,11 @@ break code that built or worked with 0.2.0.
   HTTP-only client uses one fewer curl multi handle and socket pair and does
   not poll it.
 
+### Fixed
+
+- A body from `Gabriel.stream(for:)` no longer fails with `CancellationError` when
+  nothing else keeps the client alive: the stream now holds the client until it ends.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added
