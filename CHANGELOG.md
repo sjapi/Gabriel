@@ -54,6 +54,11 @@ break code that built or worked with 0.2.0.
   that names the failing key path, instead of a bare `DecodingError`. A `catch` for
   `DecodingError` no longer catches it, and a `switch` over `Gabriel.Error.Kind`
   needs the new case.
+- Security: a request to an `https` URL no longer follows a redirect to plain
+  `http`; it fails with `.protocolError` (C: `GAB_ERR_PROTOCOL`). On a redirect,
+  curl drops only `Authorization` and `Cookie` (and only for another origin), so other
+  headers, such as an API key in a custom header, went out unencrypted. Redirects
+  from `http` to `https`, and between `https` URLs, are followed as before.
 - A client makes its WebSocket multi handle only for its first WebSocket, so an
   HTTP-only client uses one fewer curl multi handle and socket pair and does
   not poll it.

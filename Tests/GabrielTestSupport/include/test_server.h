@@ -9,6 +9,7 @@
  *   /headers-out       X-Custom: hello, X-Multi: a, X-Multi: b
  *   /status/<code>     responds with <code>
  *   /redirect/<n>      302 to /redirect/<n-1>, finally to /get
+ *   /redirect-to?<url> 302 to <url>
  *   /bytes/<n>         n bytes, byte i = (i * 31) % 251
  *   /delay/<ms>        waits, then "ok"
  *   /barrier/<n>       waits until n requests are in /barrier at once, then "ok"; 504 after 20 s

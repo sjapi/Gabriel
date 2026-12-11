@@ -280,6 +280,11 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
         snprintf(out, sizeof out, "status %d", arg);
         return respond_text(c, arg, out, head);
     }
+    if (!strncmp(path, "/redirect-to?", 13)) { /* 302 to the URL after "?" */
+        char loc[600];
+        snprintf(loc, sizeof loc, "Location: %s\r\n", path + 13);
+        return respond(c, 302, loc, NULL, 0, head, false);
+    }
     if (sscanf(path, "/redirect/%d", &arg) == 1) {
         char loc[128];
         if (arg > 1) snprintf(loc, sizeof loc, "Location: /redirect/%d\r\n", arg - 1);
