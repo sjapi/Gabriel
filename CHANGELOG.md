@@ -67,6 +67,11 @@ break code that built or worked with 0.2.0.
 - A client makes its WebSocket multi handle only for its first WebSocket, so an
   HTTP-only client uses one fewer curl multi handle and socket pair and does
   not poll it.
+- OpenSSL is built without finite-field Diffie-Hellman (DHE), CMAC and
+  source file names in its errors: about 0.15 MB less in an iOS app.
+  Servers that offer only DHE key exchange, and no ECDHE, can no longer be
+  reached. URLSession cannot reach them either by default: Apple's App
+  Transport Security requires ECDHE key exchange.
 
 ### Fixed
 

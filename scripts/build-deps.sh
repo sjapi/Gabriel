@@ -20,19 +20,24 @@ JOBS=$(sysctl -n hw.ncpu)
 
 # The libraries are built for size: -Os (MinSizeRel in cmake) instead of -O3, and
 # without the parts that Gabriel does not use. OpenSSL keeps TLS 1.2 and 1.3,
-# X.509, RSA, ECDSA, Ed25519, DH, AES, ChaCha20-Poly1305, SHA-1/2/3 and ML-KEM.
+# X.509, RSA, ECDSA, Ed25519, ECDHE (X25519, P-256, P-384, P-521), AES, ChaCha20-Poly1305,
+# SHA-1/2/3 and ML-KEM.
 # no-quic only removes OpenSSL's own QUIC stack: ngtcp2 needs the QUIC TLS API, which stays.
+# no-dh removes finite-field DHE (the TLS 1.2 DHE-RSA suites and the TLS 1.3 ffdhe
+# groups): servers offer ECDHE as well, since Chrome and Firefox stopped offering DHE
+# years ago and Apple's App Transport Security requires ECDHE. no-cmac: neither TLS nor QUIC uses CMAC.
+# no-filenames drops source file names from the error queue; the error texts stay.
 OPENSSL_OFF="
 no-sm2 no-sm3 no-sm4
 no-aria no-bf no-blake2 no-camellia no-cast no-des no-idea no-md4 no-mdc2 no-rc2 no-rc4
 no-rmd160 no-seed no-siphash no-whirlpool no-gost no-ocb no-siv
 no-dtls no-tls1 no-tls1_1 no-comp no-srp no-psk no-nextprotoneg no-srtp
 no-ocsp no-cms no-ts no-ct no-cmp no-http no-rfc3779 no-ui-console
-no-ml-dsa no-slh-dsa no-dsa no-ec2m
+no-ml-dsa no-slh-dsa no-dsa no-dh no-ec2m no-cmac
 no-argon2 no-scrypt no-sshkdf no-sskdf no-x942kdf no-x963kdf no-kbkdf no-krb5kdf
 no-ikev2kdf no-pvkkdf no-snmpkdf no-srtpkdf
 no-ech no-ssl-trace no-unstable-qlog no-thread-pool no-default-thread-pool
-no-secure-memory no-multiblock no-integrity-only-ciphers no-autoload-config
+no-secure-memory no-multiblock no-integrity-only-ciphers no-autoload-config no-filenames
 no-legacy no-deprecated no-quic
 "
 
