@@ -11,6 +11,8 @@ let gabriel = URL(fileURLWithPath: #filePath).deletingLastPathComponent().append
 let package = Package(
     name: "GabrielPerf",
     platforms: [.iOS(.v17), .macOS(.v14)],
+    // an app's test target can run the harness too: `await Runner().fromEnvironment()`
+    products: [.library(name: "PerfKit", targets: ["PerfKit"])],
     dependencies: [.package(path: "../..")],
     targets: [
         .target(name: "PerfKit", dependencies: [.product(name: "GabrielNet", package: gabriel)]),
