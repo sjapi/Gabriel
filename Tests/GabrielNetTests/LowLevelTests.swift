@@ -112,6 +112,14 @@ func eventually(_ seconds: Double = 20, _ condition: () -> Bool) async -> Bool {
         #expect(chunks.count >= 2)
     }
 
+    @Test func streamKeepsATemporaryClientAlive() async throws {
+        // nothing else holds the client: before the fix its release cancelled the body
+        let (_, body) = try await Gabriel().stream(for: Gabriel.Request(url: server.url("/stream/5")))
+        var text = ""
+        for try await chunk in body { text += String(decoding: chunk, as: UTF8.self) }
+        #expect(text == (0..<5).map { "chunk-\($0)\n" }.joined())
+    }
+
     @Test func stoppingStreamIterationCancelsTheTransfer() async throws {
         let (_, body) = try await client.stream(for: Gabriel.Request(url: server.url("/stream/2000")))
         let started = Date()
