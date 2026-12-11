@@ -21,6 +21,11 @@ break code that built or worked with 0.2.0.
   `text/event-stream` response as a `Gabriel.EventStream`, an async sequence of
   `Gabriel.ServerSentEvent` that also keeps the last event ID and the reconnection
   time the server asked for.
+- The package trait `NoHTTP3`: turned on in place of the default `HTTP3`
+  trait (by a package that depends on Gabriel in its `Package.swift`; Xcode
+  projects cannot choose traits), it links a curl built without ngtcp2 and nghttp3 (the new
+  `CCurlNoHTTP3` xcframework). The app is about 0.36 MB smaller (0.16 MB
+  compressed), and `.http3` works like `.automatic`. See the HTTP/3 article.
 
 ### Changed
 

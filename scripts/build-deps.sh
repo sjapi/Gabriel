@@ -3,7 +3,8 @@
 # and libcurl from the pinned sources in Vendor/ and packages them as
 # Artifacts/COpenSSL.xcframework, Artifacts/CNghttp2.xcframework,
 # Artifacts/CNgtcp2.xcframework (ngtcp2 with its OpenSSL crypto helper),
-# Artifacts/CNghttp3.xcframework and Artifacts/CCurl.xcframework.
+# Artifacts/CNghttp3.xcframework and Artifacts/CCurl.xcframework, plus
+# Artifacts/CCurlNoHTTP3.xcframework (curl without HTTP/3, for the NoHTTP3 trait).
 #
 # Slices: iOS device (arm64), iOS simulator (arm64 + x86_64), macOS (arm64 +
 # x86_64). Each architecture is built on its own, then lipo joins them.
@@ -52,6 +53,7 @@ done
 built_on() {
     case $1 in
     curl) echo openssl nghttp2 ngtcp2 nghttp3 curl ;;
+    curl-noh3) echo openssl nghttp2 curl ;;
     ngtcp2) echo openssl ngtcp2 ;;
     *) echo "$1" ;;
     esac
@@ -59,8 +61,8 @@ built_on() {
 mkdir -p "$WORK"
 rm -f "$WORK/stamp" # one stamp for everything, before 0.2.0
 script=$(shasum -a 256 "$ROOT/scripts/build-deps.sh" | cut -d' ' -f1)
-for lib in openssl nghttp2 nghttp3 ngtcp2 curl; do
-    stamp=$({ echo "$script"; for dep in $(built_on "$lib"); do grep "^$dep " "$ROOT/deps.lock"; done; } |
+for lib in openssl nghttp2 nghttp3 ngtcp2 curl curl-noh3; do
+    stamp=$({ echo "$script"; for dep in $(built_on "$lib"); do grep "^$dep " "$ROOT/deps.lock"; done; echo "$lib"; } |
         shasum -a 256 | cut -d' ' -f1)
     [ "$(cat "$WORK/$lib.stamp" 2>/dev/null)" = "$stamp" ] && continue
     ls -d "$WORK"/*/"$lib" >/dev/null 2>&1 && echo "==> $lib: its pin or build-deps.sh changed, building it again"
@@ -145,10 +147,21 @@ build_ngtcp2() { # slice sdk minversion system arch
     [ -f "$prefix/lib/libngtcp2_crypto_ossl.a" ] || { echo "ngtcp2: OpenSSL QUIC crypto helper not built" >&2; exit 1; }
 }
 
-build_curl() { # slice sdk minversion system arch
-    prefix=$WORK/$1/curl
+# build_curl ... noh3: the same curl without HTTP/3 (no ngtcp2, no nghttp3), for apps that
+# turn the package trait HTTP3 off (Package.swift: CCurlNoHTTP3)
+build_curl() { # slice sdk minversion system arch [noh3]
+    name=curl${6:+-$6}
+    prefix=$WORK/$1/$name
     [ -f "$prefix/lib/libcurl.a" ] && return
-    dir=$WORK/$1/curl-build
+    dir=$WORK/$1/$name-build
+    if [ "${6:-}" = noh3 ]; then
+        h3="-DUSE_NGTCP2=OFF"
+    else
+        h3="-DUSE_NGTCP2=ON -DNGTCP2_USE_STATIC_LIBS=ON -DNGHTTP3_USE_STATIC_LIBS=ON
+            -DNGTCP2_INCLUDE_DIR=$WORK/$1/ngtcp2/include -DNGTCP2_LIBRARY=$WORK/$1/ngtcp2/lib/libngtcp2.a
+            -DNGTCP2_CRYPTO_OSSL_LIBRARY=$WORK/$1/ngtcp2/lib/libngtcp2_crypto_ossl.a
+            -DNGHTTP3_INCLUDE_DIR=$WORK/$1/nghttp3/include -DNGHTTP3_LIBRARY=$WORK/$1/nghttp3/lib/libnghttp3.a"
+    fi
     rm -rf "$dir"
     cmake -S "$ROOT/Vendor/curl" -B "$dir" -DCMAKE_BUILD_TYPE=MinSizeRel \
         -DCMAKE_SYSTEM_NAME="$4" -DCMAKE_OSX_SYSROOT="$2" -DCMAKE_OSX_ARCHITECTURES="$5" \
@@ -163,12 +176,7 @@ build_curl() { # slice sdk minversion system arch
         -DUSE_NGHTTP2=ON -DNGHTTP2_USE_STATIC_LIBS=ON \
         -DNGHTTP2_INCLUDE_DIR="$WORK/$1/nghttp2/include" \
         -DNGHTTP2_LIBRARY="$WORK/$1/nghttp2/lib/libnghttp2.a" \
-        -DUSE_NGTCP2=ON -DNGTCP2_USE_STATIC_LIBS=ON -DNGHTTP3_USE_STATIC_LIBS=ON \
-        -DNGTCP2_INCLUDE_DIR="$WORK/$1/ngtcp2/include" \
-        -DNGTCP2_LIBRARY="$WORK/$1/ngtcp2/lib/libngtcp2.a" \
-        -DNGTCP2_CRYPTO_OSSL_LIBRARY="$WORK/$1/ngtcp2/lib/libngtcp2_crypto_ossl.a" \
-        -DNGHTTP3_INCLUDE_DIR="$WORK/$1/nghttp3/include" \
-        -DNGHTTP3_LIBRARY="$WORK/$1/nghttp3/lib/libnghttp3.a" \
+        $h3 \
         -DCURL_ZLIB=ON -DCURL_USE_LIBPSL=OFF -DUSE_LIBIDN2=OFF \
         -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_USE_GSSAPI=OFF \
         -DCURL_DISABLE_DICT=ON -DCURL_DISABLE_FILE=ON -DCURL_DISABLE_FTP=ON -DCURL_DISABLE_GOPHER=ON \
@@ -187,7 +195,11 @@ build_curl() { # slice sdk minversion system arch
     grep -q '^#define USE_NGHTTP2 1' "$dir/lib/curl_config.h" || { echo "curl: nghttp2 not found" >&2; exit 1; }
     # HTTP/3: ngtcp2 + nghttp3 on OpenSSL's QUIC API (Gabriel's .http3)
     for def in USE_NGTCP2 USE_NGHTTP3 OPENSSL_QUIC_API2; do
-        grep -q "^#define $def 1" "$dir/lib/curl_config.h" || { echo "curl: HTTP/3 disabled ($def)" >&2; exit 1; }
+        if [ "${6:-}" = noh3 ]; then
+            ! grep -q "^#define $def 1" "$dir/lib/curl_config.h" || { echo "curl-noh3: $def is on" >&2; exit 1; }
+        else
+            grep -q "^#define $def 1" "$dir/lib/curl_config.h" || { echo "curl: HTTP/3 disabled ($def)" >&2; exit 1; }
+        fi
     done
     # without SecTrust nothing is trusted: OpenSSL has no CA certificates here
     grep -q '^#define USE_APPLE_SECTRUST 1' "$dir/lib/curl_config.h" || { echo "curl: Apple SecTrust disabled" >&2; exit 1; }
@@ -227,12 +239,15 @@ echo "$SLICES" | while read -r slice arch target sdk minflag system; do
     build_ngtcp2 "$slice" "$sdk" "$minversion" "$system" "$arch"
     echo "==> $slice: curl"
     build_curl "$slice" "$sdk" "$minversion" "$system" "$arch"
+    echo "==> $slice: curl without HTTP/3"
+    build_curl "$slice" "$sdk" "$minversion" "$system" "$arch" noh3
     mkdir -p "$WORK/$slice/hidden"
-    for lib in openssl nghttp2 ngtcp2 nghttp3 curl; do
+    for lib in openssl nghttp2 ngtcp2 nghttp3 curl curl-noh3; do
         out=$WORK/$slice/hidden/lib$lib.a
         case $lib in
         openssl) set -- "$WORK/$slice/openssl/lib/libcrypto.a" "$WORK/$slice/openssl/lib/libssl.a" ;;
         ngtcp2) set -- "$WORK/$slice/ngtcp2/lib/libngtcp2.a" "$WORK/$slice/ngtcp2/lib/libngtcp2_crypto_ossl.a" ;;
+        curl-noh3) set -- "$WORK/$slice/curl-noh3/lib/libcurl.a" ;;
         *) set -- "$WORK/$slice/$lib/lib/lib$lib.a" ;;
         esac
         [ "$out" -nt "$1" ] && continue # hidden after the library was last built
@@ -246,19 +261,19 @@ echo "$FAT" | while read -r slice a b; do
     [ -n "$slice" ] || continue
     echo "==> $slice: lipo $a + $b"
     # one set of headers serves both architectures, so they must not differ
-    for lib in openssl nghttp2 ngtcp2 nghttp3 curl; do
+    for lib in openssl nghttp2 ngtcp2 nghttp3 curl curl-noh3; do
         diff -r "$WORK/$a/$lib/include" "$WORK/$b/$lib/include" >/dev/null ||
             { echo "$lib headers differ between $a and $b" >&2; exit 1; }
     done
     mkdir -p "$WORK/$slice/hidden"
-    for lib in libopenssl libnghttp2 libngtcp2 libnghttp3 libcurl; do
+    for lib in libopenssl libnghttp2 libngtcp2 libnghttp3 libcurl libcurl-noh3; do
         lipo -create "$WORK/$a/hidden/$lib.a" "$WORK/$b/hidden/$lib.a" -output "$WORK/$slice/hidden/$lib.a"
     done
 done
 
 echo "==> xcframeworks"
 rm -rf "$OUT" && mkdir -p "$OUT"
-ssl_args="" h2_args="" tcp2_args="" h3_args="" curl_args=""
+ssl_args="" h2_args="" tcp2_args="" h3_args="" curl_args="" curl_noh3_args=""
 # xcframework slice : the build whose headers it ships (identical for both archs, checked above)
 for pair in ios:ios sim:sim-arm64 macos:macos-arm64; do
     lib=$WORK/${pair%%:*}/hidden include=$WORK/${pair#*:}
@@ -267,6 +282,7 @@ for pair in ios:ios sim:sim-arm64 macos:macos-arm64; do
     tcp2_args="$tcp2_args -library $lib/libngtcp2.a -headers $include/ngtcp2/include"
     h3_args="$h3_args -library $lib/libnghttp3.a -headers $include/nghttp3/include"
     curl_args="$curl_args -library $lib/libcurl.a -headers $include/curl/include"
+    curl_noh3_args="$curl_noh3_args -library $lib/libcurl-noh3.a -headers $include/curl-noh3/include"
 done
 # shellcheck disable=SC2086
 xcodebuild -create-xcframework $ssl_args -output "$OUT/COpenSSL.xcframework" >/dev/null
@@ -278,6 +294,8 @@ xcodebuild -create-xcframework $tcp2_args -output "$OUT/CNgtcp2.xcframework" >/d
 xcodebuild -create-xcframework $h3_args -output "$OUT/CNghttp3.xcframework" >/dev/null
 # shellcheck disable=SC2086
 xcodebuild -create-xcframework $curl_args -output "$OUT/CCurl.xcframework" >/dev/null
+# shellcheck disable=SC2086
+xcodebuild -create-xcframework $curl_noh3_args -output "$OUT/CCurlNoHTTP3.xcframework" >/dev/null
 cp "$ROOT/deps.lock" "$OUT/deps.lock"
 # Package.swift uses Artifacts/ when it exists, but SwiftPM caches the evaluated
 # manifest by its content: clear that cache so the next build sees Artifacts/

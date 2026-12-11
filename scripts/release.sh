@@ -14,10 +14,10 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VERSION=${1:-}
 OUT=$ROOT/.build/release
-NAMES="CCurl COpenSSL CNghttp2 CNgtcp2 CNghttp3"
+NAMES="CCurl CCurlNoHTTP3 COpenSSL CNghttp2 CNgtcp2 CNghttp3"
 license() { # xcframework name -> its library's license files in Vendor/
     case $1 in
-    CCurl) echo Vendor/curl/COPYING ;;
+    CCurl | CCurlNoHTTP3) echo Vendor/curl/COPYING ;;
     COpenSSL) echo Vendor/openssl/LICENSE.txt ;;
     CNghttp2) echo Vendor/nghttp2/COPYING ;;
     CNgtcp2) echo Vendor/ngtcp2/COPYING ;;

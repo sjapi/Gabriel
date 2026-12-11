@@ -14,6 +14,11 @@
  */
 #include "gabriel.h"
 
+/* Package.swift defines GAB_CURL when a curl is linked. Without it, curl.h would
+ * come from the SDK and the build would fail on a missing curl function. */
+#ifndef GAB_CURL
+#error "Gabriel needs the HTTP3 or NoHTTP3 trait"
+#endif
 #include <curl/curl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
