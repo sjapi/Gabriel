@@ -108,4 +108,5 @@ release zip also carries its library's license as `<Name>.xcframework/LICENSE`.
 Banner: mosaic ceiling of the Mausoleum of Galla Placidia, Ravenna, 5th century;
 photo by Petar Milošević, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/),
 via [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Mausoleum_of_Galla_Placidia_ceiling_mosaics.jpg);
-cropped, darkened on the left and titled; the banner is CC BY-SA 4.0 as well.
+cropped, darkened and set with the Gabriel logo; the banner is CC BY-SA 4.0 as well.
+The logo files are in [docs/brand](docs/brand).

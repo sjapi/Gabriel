@@ -42,6 +42,8 @@ EOF
 # the same content as plain Markdown for AI agents: llms.txt, llms-full.txt, llms/*.md
 python3 -I "$ROOT/scripts/llms.py" Sources/GabrielNet/Gabriel.docc "$GRAPHS" \
     "$ROOT/Sources/CGabriel/include/gabriel.h" "$OUT" "https://sjapi.github.io/$BASE"
+# the Gabriel knot instead of the default DocC icon
+cp "$ROOT/docs/brand/favicon.ico" "$ROOT/docs/brand/favicon.svg" "$OUT/"
 # the site root has no page of its own: send visitors to the module page
 printf '<!DOCTYPE html><meta http-equiv="refresh" content="0; url=/%s/documentation/gabrielnet/">\n' "$BASE" > "$OUT/index.html"
 echo "==> $OUT"
