@@ -299,3 +299,33 @@ final class Recorder: @unchecked Sendable {
     }
 }
 func pattern(_ n: Int) -> Data { Data((0..<n).map { UInt8(($0 * 31) % 251) }) }
+
+@Suite struct DecodingErrorTests {
+    let server = Server()
+    struct Wrong: Decodable { var id: Int; var owner: Owner }
+    struct Owner: Decodable { var name: String }
+
+    @Test func aBodyOfTheWrongShapeIsADecodingErrorWithTheResponse() async throws {
+        let api = Gabriel(baseURL: server.url("/"))
+        do {
+            let _: Wrong = try await api.get("json")
+            Issue.record("decoded")
+        } catch let error as Gabriel.Error {
+            #expect(error.kind == .decoding)
+            #expect(error.status == 200)
+            #expect(error.response?.text.contains("\"full_name\"") == true)
+            #expect(error.message.contains("owner: key not found"), "\(error.message)")
+            #expect("\(error)".hasPrefix("decoding: Wrong: owner: key not found"), "\(error)")
+        }
+    }
+
+    @Test func nestedTypeMismatchNamesTheKeyPath() async throws {
+        let api = Gabriel(baseURL: URL(string: "https://api.example.com")!) {
+            $0.transport = { _ in Gabriel.Response(body: Data(#"{"id":1,"owner":{"name":7}}"#.utf8)) }
+        }
+        await #expect { let _: Wrong = try await api.get("x") } throws: {
+            let error = $0 as? Gabriel.Error
+            return error?.kind == .decoding && error?.message.contains("owner.name: expected String") == true
+        }
+    }
+}

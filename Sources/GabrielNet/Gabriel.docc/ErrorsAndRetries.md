@@ -6,6 +6,8 @@ One error type, and retries that are safe by default.
 
 Every failure is a ``Gabriel/Error``. Its ``Gabriel/Error/kind-swift.property`` says what
 happened: `.http` when the server answered with a status outside 200..<300,
+`.decoding` when a successful response is not the type you asked for (the
+message names the key path, and ``Gabriel/Error/response`` holds the body),
 or a transport problem such as `.timeout`, `.connect` or `.tls`.
 
 ```swift

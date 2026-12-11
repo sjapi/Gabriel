@@ -42,6 +42,11 @@ break code that built or worked with 0.2.0.
   curl's own `Content-Length`. There is no longer a way to remove a header that
   curl adds on its own. A header you set yourself is left out by not setting it,
   or with `Request.setValue(nil, forHeader:)`.
+- A successful response whose body does not decode into the type asked for now
+  throws `Gabriel.Error` of the new kind `.decoding`, with the response and a message
+  that names the failing key path, instead of a bare `DecodingError`. A `catch` for
+  `DecodingError` no longer catches it, and a `switch` over `Gabriel.Error.Kind`
+  needs the new case.
 - A client makes its WebSocket multi handle only for its first WebSocket, so an
   HTTP-only client uses one fewer curl multi handle and socket pair and does
   not poll it.

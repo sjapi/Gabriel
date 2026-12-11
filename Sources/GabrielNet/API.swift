@@ -226,12 +226,18 @@ extension Gabriel {
         try await perform(makeRequest(method, path, query: query, body: body, headers: headers))
     }
 
-    /// Any method, decoding the JSON response.
+    /// Any method, decoding the JSON response. A body that does not decode throws
+    /// `Gabriel.Error` of kind `.decoding`, with the response.
     public func send<T: Decodable>(_ method: Method, _ path: String, query: Query = [:], body: Body? = nil,
                                    headers: [String: String] = [:]) async throws -> T {
         var request = try makeRequest(method, path, query: query, body: body, headers: headers)
         if request.value(forHeader: "Accept") == nil { request.setValue("application/json", forHeader: "Accept") }
-        return try await perform(request).decode(T.self, using: configuration.decoder)
+        let response = try await perform(request)
+        do {
+            return try response.decode(T.self, using: configuration.decoder)
+        } catch let error as DecodingError {
+            throw Error(.decoding, "\(T.self): \(describe(error))", response: response)
+        }
     }
 
     /// Saves the body to `file` (replacing it) and reports progress as bytes arrive.
@@ -438,6 +444,22 @@ private func multipartBody(_ parts: [Gabriel.Body.Part], boundary: String) throw
     }
     data.append(Data("--\(boundary)--\r\n".utf8))
     return data
+}
+
+/// "user.address.city: key not found" from a decoder failure.
+private func describe(_ error: DecodingError) -> String {
+    func path(_ context: DecodingError.Context, _ key: CodingKey? = nil) -> String {
+        let keys = context.codingPath + (key.map { [$0] } ?? [])
+        let text = keys.map { $0.intValue.map { "[\($0)]" } ?? ".\($0.stringValue)" }.joined()
+        return text.isEmpty ? "top level" : String(text.drop { $0 == "." })
+    }
+    switch error {
+    case .keyNotFound(let key, let context): return "\(path(context, key)): key not found"
+    case .valueNotFound(let type, let context): return "\(path(context)): expected \(type), found null"
+    case .typeMismatch(let type, let context): return "\(path(context)): expected \(type); \(context.debugDescription)"
+    case .dataCorrupted(let context): return "\(path(context)): \(context.debugDescription)"
+    @unknown default: return "\(error)"
+    }
 }
 
 private let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
