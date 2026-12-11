@@ -14,7 +14,7 @@ libcurl, OpenSSL, nghttp2, ngtcp2 and nghttp3, built from pinned sources.
 
 - HTTP/1.1, HTTP/2 and WebSockets, and HTTP/3 (QUIC) when you ask for it
 - TLS checked with the system trust store, plus optional certificate pinning
-- Retries, token refresh, JSON, multipart, downloads with progress
+- Retries, token refresh, JSON, multipart, downloads with progress, server-sent events
 - A daily CVE check of every bundled library
 - About 3.4 MB in an iOS app (1.6 MB compressed)
 
@@ -61,7 +61,8 @@ Details: [Errors and retries](https://sjapi.github.io/Gabriel/documentation/gabr
 ## Documentation
 
 [sjapi.github.io/Gabriel](https://sjapi.github.io/Gabriel/): guides (getting started,
-sign-in, errors and retries, downloads, WebSockets, testing, C API) and the full
+sign-in, errors and retries, downloads, server-sent events, WebSockets, testing,
+C API) and the full
 Swift and C reference.
 
 For AI agents: [llms.txt](https://sjapi.github.io/Gabriel/llms.txt) or

@@ -15,6 +15,9 @@
  *   /hang              never answers (until the server stops)
  *   /stream/<n>        chunked: n chunks "chunk-<i>\n", 30 ms apart
  *   /gzip              gzip-encoded "hello gzip " x 100
+ *   /sse               text/event-stream: a few events cut into chunks at awkward places
+ *   /endless/<s>/<ms>  status s with a body that never ends: "data: tick <i>" events
+ *                      (text/event-stream) for 200, else 1 KiB of "x"; one chunk every ms
  *   /close             "ok" with Connection: close
  *   /drop              "ok" with keep-alive, then the server closes the connection
  *   /truncate          Content-Length: 100 but only 10 bytes, then close
@@ -86,6 +89,8 @@ uint32_t ts_server_ws_pings(const ts_server *server);
 uint32_t ts_server_ws_pongs(const ts_server *server);
 /* /ws connections currently open. */
 int ts_server_ws_open(const ts_server *server);
+/* /endless responses the server is still sending. */
+int ts_server_endless_open(const ts_server *server);
 /* Status code of the last CLOSE frame /ws received from a client; 0 before any. */
 int ts_server_ws_close_code(const ts_server *server);
 void ts_server_stop(ts_server *server);
