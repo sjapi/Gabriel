@@ -1114,9 +1114,20 @@ static void *network_main(void *arg) {
 
 /* ---- public API --------------------------------------------------------------- */
 
+/* Whether s can be a header value (RFC 9110 5.5): no control character but HTAB. CR or LF
+ * would end the header line and start another one (injection). */
+static bool is_field_value(const char *s) {
+    for (; *s; s++) {
+        unsigned char ch = (unsigned char)*s;
+        if ((ch < 0x20 && ch != '\t') || ch == 0x7F) return false;
+    }
+    return true;
+}
+
 gab_client *gab_client_create(const gab_config *config) {
     pthread_once(&global_once, global_init);
     gab_config cfg = config ? *config : gab_config_default();
+    if (cfg.user_agent && !is_field_value(cfg.user_agent)) return NULL;
     gab_client *c = calloc(1, sizeof *c);
     c->multi = curl_multi_init();
     if (!c->multi) {
@@ -1156,6 +1167,27 @@ void gab_client_destroy(gab_client *c) {
     curl_multi_wakeup(c->multi);
     pthread_join(c->thread, NULL);
     client_free(c);
+}
+
+/* Whether s is an HTTP token (RFC 9110 5.6.2): a method or a header name. */
+static bool is_token(const char *s) {
+    if (!s || !*s) return false;
+    for (; *s; s++) {
+        unsigned char ch = (unsigned char)*s;
+        if (ch <= 0x20 || ch >= 0x7F || strchr("\"(),/:;<=>?@[\\]{}", ch)) return false;
+    }
+    return true;
+}
+
+/* Whether the request's headers can be sent as they are: names are tokens, values field values. */
+static bool headers_valid(const gab_request *request) {
+    if (request->header_count && !request->headers) return false;
+    for (size_t i = 0; i < request->header_count; i++) {
+        const gab_header *h = &request->headers[i];
+        if (!h->name || !h->value) continue; /* skipped by header_list */
+        if (!is_token(h->name) || !is_field_value(h->value)) return false;
+    }
+    return true;
 }
 
 /* Request headers as a curl list; *has_content_type tells whether one names Content-Type. */
@@ -1198,7 +1230,8 @@ static gab_task enqueue(gab_client *c, transfer *t) {
 }
 
 gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_callbacks *callbacks) {
-    if (!c || !request || !callbacks) return 0;
+    if (!c || !request || !callbacks || !headers_valid(request)) return 0;
+    if (request->method && *request->method && !is_token(request->method)) return 0;
     char *url = checked_url(request->url, false);
     if (!url) return 0;
 
@@ -1242,7 +1275,7 @@ bool gab_client_cancel(gab_client *c, gab_task task) {
 /* ---- WebSockets ----------------------------------------------------------------- */
 
 gab_task gab_ws_open(gab_client *c, const gab_request *request, const gab_ws_callbacks *callbacks) {
-    if (!c || !request || !callbacks) return 0;
+    if (!c || !request || !callbacks || !headers_valid(request)) return 0;
     char *url = checked_url(request->url, true);
     if (!url) return 0;
     transfer *t = calloc(1, sizeof *t);

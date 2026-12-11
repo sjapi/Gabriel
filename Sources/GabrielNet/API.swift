@@ -346,6 +346,7 @@ extension Gabriel {
     }
 
     func transport(_ request: Request) async throws -> Response {
+        try validate(request)   // also for a stub, so tests catch what the network refuses
         if let stub = configuration.transport { return try await stub(request) }
         return try await data(for: request)
     }

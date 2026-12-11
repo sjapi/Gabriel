@@ -137,6 +137,48 @@ func eventually(_ seconds: Double = 20, _ condition: () -> Bool) async -> Bool {
         #expect(sizes.sorted() == (0..<20).map { 100 + $0 })
     }
 
+    // a NUL would cut the C string short; other control characters but tab are refused by the C core
+    @Test(arguments: [("X-Search", "a\r\nX-Admin: yes"), ("X-Search", "a\u{0B}b"), ("X-Search", "a\u{7F}"),
+                      ("X-Search", "a\0X-Admin: yes"), ("X-Search\0X", "a")])
+    func headerInjectionIsRefused(name: String, value: String) async throws {
+        let api = Gabriel(baseURL: server.url("/"))
+        await #expect { try await api.get("headers", headers: [name: value]) } throws: {
+            ($0 as? Gabriel.Error)?.kind == .invalidArgument
+        }
+    }
+
+    @Test func methodWithNULIsRefused() async throws {
+        await #expect { try await client.data(for: Gabriel.Request(method: "GET\0 /x", url: server.url("/get"))) } throws: {
+            ($0 as? Gabriel.Error)?.kind == .invalidArgument
+        }
+    }
+
+    @Test(arguments: ["ua\r\nX-Injected: yes", "ua\0X", "ua\u{7F}"])
+    func userAgentWithControlCharactersIsRefused(agent: String) async throws {
+        let api = Gabriel(baseURL: server.url("/")) { $0.userAgent = agent }
+        await #expect { try await api.get("headers") } throws: { ($0 as? Gabriel.Error)?.kind == .invalidArgument }
+        await #expect { try await api.webSocket("ws") } throws: { ($0 as? Gabriel.Error)?.kind == .invalidArgument }
+    }
+
+    @Test func stubTransportRefusesWhatTheNetworkRefuses() async throws {
+        let seen = Recorder()
+        let stub: Gabriel.Transport = { request in seen.add(request); return Gabriel.Response() }
+        let api = Gabriel(baseURL: URL(string: "https://api.example.com")!) { $0.transport = stub }
+        let invalid: @Sendable (any Swift.Error) -> Bool = { ($0 as? Gabriel.Error)?.kind == .invalidArgument }
+        await #expect(performing: { try await api.get("x", headers: ["X-A": "a\r\nX-B: 1"]) }, throws: invalid)
+        await #expect(performing: { try await api.get("x", headers: ["X A": "a"]) }, throws: invalid)
+        await #expect(performing: { try await api.get("x", headers: ["X-A": "a\0b"]) }, throws: invalid)
+        await #expect(performing: { try await api.send("GE T", "x") }, throws: invalid)
+        let agent = Gabriel(baseURL: URL(string: "https://api.example.com")!) {
+            $0.userAgent = "ua\nX-B: 1"
+            $0.transport = stub
+        }
+        await #expect(performing: { try await agent.get("x") }, throws: invalid)
+        #expect(seen.requests.isEmpty)
+        _ = try await api.get("x", headers: ["X-Tab": "a\tb", "X-Empty": ""])
+        #expect(seen.requests.count == 1)
+    }
+
     @Test func clientCanBeReleasedWhileIdle() async throws {
         var local: Gabriel? = Gabriel()
         _ = try await local!.data(for: Gabriel.Request(url: server.url("/get")))

@@ -124,7 +124,8 @@ extension Gabriel {
     /// `https` URL; method and body are ignored). No base URL, auth or hooks.
     public func webSocket(for request: Request) async throws -> WebSocket {
         try Task.checkCancellation()
-        let connection = SocketConnection(client: raw)
+        try validate(request, method: false)
+        let connection = SocketConnection(client: try client())
         let response = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 connection.start(request, continuation)

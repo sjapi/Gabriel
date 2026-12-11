@@ -336,6 +336,7 @@ func eventually(_ seconds: Double = 20, _ condition: () -> Bool) -> Bool {
         let client = Client()
         #expect(client.openSocket("ftp://127.0.0.1/ws").task == 0)
         #expect(client.openSocket("not a url").task == 0)
+        #expect(client.openSocket(server.wsURL("/ws"), headers: [("X-A", "a\r\nX-Injected: yes")]).task == 0)
         #expect(!gab_ws_send(client.raw, 12345, GAB_WS_TEXT, "x", 1))
         #expect(!gab_ws_close(client.raw, 12345, 1000, nil))
         let socket = client.openSocket(server.wsURL("/ws"))

@@ -32,6 +32,13 @@ import Testing
         #expect(r.text.contains("Accept: text/plain"))
     }
 
+    @Test func tabsInHeaderValuesAndUserAgentsAreSent() {
+        let tabbed = Client(userAgent: "Demo\t1.0")
+        let r = tabbed.fetch(server.url("/headers"), headers: [("X-Tab", "a\tb")])
+        #expect(r.text.contains("X-Tab: a\tb"), "\(r.text)")
+        #expect(r.text.contains("User-Agent: Demo\t1.0"), "\(r.text)")
+    }
+
     // curl is built without its own authentication (scripts/build-deps.sh)
     @Test func credentialsInTheURLAreNotSent() {
         let r = client.fetch(server.url("/headers").replacingOccurrences(of: "://", with: "://user:secret@"))

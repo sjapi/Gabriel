@@ -12,8 +12,18 @@ fixes without breaking changes.
 
 ## [Unreleased]
 
+The next release is 0.3.0, not 0.2.1: the changes below under "Changed" can
+break code that built or worked with 0.2.0.
+
 ### Changed
 
+- Header values with CR, LF or another control character but tab, header names or
+  methods that are not HTTP tokens, and a NUL anywhere in them are refused
+  (`.invalidArgument`; C: `gab_client_start` and `gab_ws_open` return 0) instead of
+  being sent as extra header lines or cut short. A `Configuration.userAgent` with such
+  a character makes every request throw `.invalidArgument` (C: `gab_client_create`
+  returns NULL). The check runs in Swift before the transport, so a stub
+  `Configuration.transport` refuses the same requests as the network.
 - A client makes its WebSocket multi handle only for its first WebSocket, so an
   HTTP-only client uses one fewer curl multi handle and socket pair and does
   not poll it.
