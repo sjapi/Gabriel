@@ -345,21 +345,23 @@ extension Gabriel {
         /// What went wrong.
         public enum Kind: Sendable, Equatable {
             /// `http`: the server answered with an error status, see ``Gabriel/Error/response``.
+            /// `decoding`: a successful response whose body is not the type asked for; the
+            /// message names the failing key path and ``Gabriel/Error/response`` holds the body.
             /// The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
             /// (refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
             /// `send`, `receive`, `protocolError` (malformed response), `invalidArgument` (a bad
             /// URL, a method or header name that is not an HTTP token, or a header value or
             /// user agent with a control character other than tab) and `internal`.
-            case http, timeout, resolve, connect, tls, tooManyRedirects, send, receive, protocolError, invalidArgument, `internal`
+            case http, decoding, timeout, resolve, connect, tls, tooManyRedirects, send, receive, protocolError, invalidArgument, `internal`
         }
 
         /// What went wrong.
         public var kind: Kind
-        /// Readable detail from the transport; empty for `.http`.
+        /// Readable detail from the transport or the decoder; empty for `.http`.
         public var message: String
-        /// The server's answer, for `.http` errors.
+        /// The server's answer, for `.http` and `.decoding` errors.
         public var response: Response?
-        /// Status of the response, for `.http` errors.
+        /// Status of the response, for `.http` and `.decoding` errors.
         public var status: Int? { response?.status }
 
         /// Creates an error, for example in a stub transport.
@@ -376,6 +378,7 @@ extension Gabriel {
 
         public var description: String {
             if let response, kind == .http { return "HTTP \(response.status): \(response.text.prefix(200))" }
+            if let response, kind == .decoding { return "decoding: \(message); body: \(response.text.prefix(200))" }
             return message.isEmpty ? "\(kind)" : "\(kind): \(message)"
         }
 
