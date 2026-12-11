@@ -65,22 +65,54 @@ import Testing
     @Test func invalidRequestsAreRejectedWithoutCallbacks() {
         let r = Recorder()
         var callbacks = r.callbacks
-        var request = gab_request_make("GET", nil)
+        // nil method: a "GET" literal would be a Swift temporary, freed before gab_client_start reads it
+        var request = gab_request_make(nil, nil)
         #expect(gab_client_start(client.raw, &request, &callbacks) == 0)
         for bad in ["", "ftp://example.com/file", "not a url"] {
             bad.withCString { url in
-                request = gab_request_make("GET", url)
+                request = gab_request_make(nil, url)
                 #expect(gab_client_start(client.raw, &request, &callbacks) == 0)
             }
         }
         server.url("/get").withCString { url in
-            request = gab_request_make("GET", url)
+            request = gab_request_make(nil, url)
             #expect(gab_client_start(nil, &request, &callbacks) == 0)
             #expect(gab_client_start(client.raw, nil, &callbacks) == 0)
             #expect(gab_client_start(client.raw, &request, nil) == 0)
         }
         usleep(50_000)
         #expect(r.completions == 0)
+    }
+
+    // CR or LF would end the header line and let the value add headers of its own;
+    // other control characters (but HTAB) are not allowed in a header either
+    @Test(arguments: [("X-A", "a\r\nX-Injected: yes"), ("X-A", "a\nb"), ("X-A", "a\rb"),
+                      ("X-A", "a\u{0B}b"), ("X-A", "a\u{7F}b"), ("X-A", "\u{01}"),
+                      ("X A", "a"), ("X-A:", "a"), ("", "a"), ("X-A\r\nX-B", "a"), ("X\u{7F}A", "a")])
+    func headersThatWouldInjectAreRejected(name: String, value: String) {
+        let r = client.start(server.url("/headers"), headers: [(name, value)])
+        #expect(r.task == 0)
+        usleep(50_000)
+        #expect(r.completions == 0)
+    }
+
+    @Test(arguments: ["GET /x HTTP/1.1\r\nX-Injected: yes\r\n", "GET\n", "GE T", "GET:"])
+    func methodsThatAreNotTokensAreRejected(method: String) {
+        let r = client.start(server.url("/method"), method: method)
+        #expect(r.task == 0)
+        usleep(50_000)
+        #expect(r.completions == 0)
+    }
+
+    @Test(arguments: ["ua\r\nX-Injected: yes", "ua\n", "a\u{0B}b", "a\u{7F}b"])
+    func userAgentsWithControlCharactersAreRejected(agent: String) {
+        var config = gab_config_default()
+        let client: OpaquePointer? = agent.withCString { ua in
+            config.user_agent = ua
+            return gab_client_create(&config)
+        }
+        #expect(client == nil)
+        gab_client_destroy(client)
     }
 
     @Test func requestDefaults() {

@@ -90,6 +90,31 @@ final class Recorder: @unchecked Sendable {
         #expect(r.body == body)
     }
 
+    @Test func multipartNamesCannotAddHeaderLines() async throws {
+        let api = Gabriel(baseURL: server.url("/"))
+        let r = try await api.post("echo", body: .multipart([
+            .init(name: "a\"\rX-A: 1", data: Data("v".utf8), filename: "f\nContent-Type: text/html\r\n", contentType: "text/plain"),
+        ]))
+        let lines = r.text.components(separatedBy: "\r\n")
+        #expect(lines.contains("Content-Disposition: form-data; name=\"a%22%0DX-A: 1\"; filename=\"f%0AContent-Type: text/html%0D%0A\""),
+                "\(r.text)")
+        #expect(!r.text.contains("Content-Type: text/html\r"))
+    }
+
+    @Test func multipartNamesPercentEncodeOtherControlCharacters() async throws {
+        let api = Gabriel(baseURL: server.url("/"))
+        let r = try await api.post("echo", body: .multipart([.init(name: "a\0b\tc\u{7F}", data: Data("v".utf8), filename: "\u{1B}é")]))
+        #expect(r.text.contains("name=\"a%00b%09c%7F\"; filename=\"%1Bé\""), "\(r.text)")
+    }
+
+    @Test(arguments: ["text/plain\r\nX-Injected: yes", "text/plain\n", "text/plain\0"])
+    func multipartContentTypeWithControlCharactersIsRefused(type: String) async throws {
+        let api = Gabriel(baseURL: server.url("/"))
+        await #expect { _ = try await api.post("echo", body: .multipart([.init(name: "a", data: Data(), contentType: type)])) } throws: {
+            ($0 as? Gabriel.Error)?.kind == .invalidArgument
+        }
+    }
+
     @Test func errorStatusThrowsWithTheBody() async throws {
         let api = Gabriel(baseURL: server.url("/"))
         do {

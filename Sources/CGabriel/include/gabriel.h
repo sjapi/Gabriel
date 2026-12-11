@@ -56,8 +56,8 @@ typedef enum gab_error {
 
 /** One HTTP header line. */
 typedef struct gab_header {
-    const char *name;               /**< header name, case-insensitive */
-    const char *value;              /**< header value */
+    const char *name;               /**< header name, case-insensitive; an HTTP token (letters, digits, !#$%&'*+-.^_`|~) */
+    const char *value;              /**< header value: no control character but HTAB */
 } gab_header;
 
 /* ---- client ------------------------------------------------------------- */
@@ -76,7 +76,7 @@ typedef enum gab_http_version {
 
 /** Client settings. Start from gab_config_default(). */
 typedef struct gab_config {
-    const char *user_agent;          /**< NULL: "Gabriel/<version>" */
+    const char *user_agent;          /**< NULL: "Gabriel/<version>"; a control character but HTAB fails gab_client_create */
     const char *ca_file;             /**< PEM bundle replacing the system trust store, or NULL */
     const char *pinned_public_key;   /**< "sha256//<base64>[;sha256//...]" or NULL */
     double connect_timeout;          /**< seconds; 0: 15 */
@@ -91,7 +91,8 @@ typedef struct gab_config {
 gab_config gab_config_default(void);
 
 /** Creates a client and starts its network thread. NULL config uses the
- *  defaults. Strings in the config are copied. Returns NULL on failure. */
+ *  defaults. Strings in the config are copied. Returns NULL on failure, also when
+ *  user_agent holds a control character other than HTAB. */
 gab_client *gab_client_create(const gab_config *config);
 
 /** Cancels unfinished requests (their on_complete runs with GAB_ERR_CANCELLED
@@ -149,7 +150,9 @@ typedef struct gab_callbacks {
 } gab_callbacks;
 
 /** Starts a request. Returns 0 without calling any callback when the client,
- *  request or URL is invalid. Request data is copied before returning. */
+ *  request or URL is invalid, the method or a header name is not an HTTP token, or
+ *  a header value holds a control character other than HTAB. Request data is copied
+ *  before returning. */
 gab_task gab_client_start(gab_client *client, const gab_request *request, const gab_callbacks *callbacks);
 
 /** Cancels a running request; its on_complete follows with GAB_ERR_CANCELLED.
@@ -200,8 +203,9 @@ typedef struct gab_ws_callbacks {
  *  are sent as ws:// and wss://). Headers are sent with the handshake; method,
  *  body and max_redirects are ignored. The request timeout covers only the
  *  handshake; an open socket has no time limit (see ws_ping_interval).
- *  Returns 0 without calling any callback when the client, request or URL is
- *  invalid. Close with gab_ws_close, or abort at once with gab_client_cancel. */
+ *  Returns 0 without calling any callback when the client, request, URL or a
+ *  header is invalid (as for gab_client_start). Close with gab_ws_close, or abort
+ *  at once with gab_client_cancel. */
 gab_task gab_ws_open(gab_client *client, const gab_request *request, const gab_ws_callbacks *callbacks);
 
 /** Queues a message; messages are sent in the order queued, also before the socket

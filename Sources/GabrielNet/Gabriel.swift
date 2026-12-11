@@ -30,7 +30,8 @@ public final class Gabriel: @unchecked Sendable {
         /// nil sends over the network; set a closure to stub responses in tests.
         public var transport: Transport?
 
-        /// `User-Agent` header; nil sends "Gabriel/<version>".
+        /// `User-Agent` header; nil sends "Gabriel/<version>". A control character other
+        /// than tab (CR, LF, NUL, ...) makes every network request throw `.invalidArgument`.
         public var userAgent: String?
         /// PEM bundle that replaces the system trust store.
         public var caFile: String?
@@ -73,7 +74,8 @@ public final class Gabriel: @unchecked Sendable {
 
     /// The settings this client was created with.
     public let configuration: Configuration
-    let raw: OpaquePointer
+    /// The C client; nil when the user agent is invalid (see `validate(_:method:)`).
+    let raw: OpaquePointer?
     let refreshes = SingleFlight()
     let acceptLanguage = preferredLanguagesHeader()
 
@@ -100,6 +102,10 @@ public final class Gabriel: @unchecked Sendable {
         case .http3: GAB_HTTP_3
         }
         config.ws_ping_interval = max(0, configuration.webSocketPingInterval)
+        if let agent = configuration.userAgent, !isFieldValue(agent) {
+            raw = nil   // the C client refuses it too; NUL would cut the C string short
+            return
+        }
         // the C client copies the strings
         raw = withOptionalCString(configuration.userAgent) { agent in
             withOptionalCString(configuration.caFile) { ca in
@@ -115,11 +121,41 @@ public final class Gabriel: @unchecked Sendable {
 
     deinit { gab_client_destroy(raw) }
 
+    /// The C client; throws when it could not be created.
+    func client() throws -> OpaquePointer {
+        // nil for a bad user agent, which validate(_:), called first, reports
+        guard let raw else { throw Error(.internal, "the client could not be created") }
+        return raw
+    }
+
+    /// Throws `.invalidArgument` for what the C core refuses or a NUL would cut short: a
+    /// method or header name that is not an HTTP token, or a header value or user agent
+    /// with a control character other than tab. Runs before a stub transport as well, so
+    /// tests catch what would fail on the network. WebSockets ignore the method.
+    func validate(_ request: Request, method checksMethod: Bool = true) throws {
+        if let agent = configuration.userAgent, !isFieldValue(agent) {
+            throw Error(.invalidArgument, "the user agent holds a control character")
+        }
+        let method = request.method.rawValue
+        if checksMethod, !method.isEmpty, !isToken(method) {
+            throw Error(.invalidArgument, "the method \(method.debugDescription) is not an HTTP token")
+        }
+        for header in request.headers {
+            guard isToken(header.name) else {
+                throw Error(.invalidArgument, "the header name \(header.name.debugDescription) is not an HTTP token")
+            }
+            guard isFieldValue(header.value) else {   // the value may be a secret: not in the message
+                throw Error(.invalidArgument, "the value of header \(header.name) holds a control character")
+            }
+        }
+    }
+
     /// Low level: sends the request as is and collects the whole body. No base
     /// URL, auth, retries or status check; error statuses are returned.
     public func data(for request: Request) async throws -> Response {
         try Task.checkCancellation()
-        let call = Call(client: raw, streaming: nil)
+        try validate(request)
+        let call = Call(client: try client(), streaming: nil)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 call.resultContinuation = continuation
@@ -134,8 +170,9 @@ public final class Gabriel: @unchecked Sendable {
     /// the body follows as a stream. Leaving the stream early cancels the transfer.
     public func stream(for request: Request) async throws -> (Response, AsyncThrowingStream<Data, Swift.Error>) {
         try Task.checkCancellation()
+        try validate(request)
         let (body, bodyContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
-        let call = Call(client: raw, streaming: bodyContinuation)
+        let call = Call(client: try client(), streaming: bodyContinuation)
         bodyContinuation.onTermination = { _ in call.cancel() }
         let response = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -297,8 +334,9 @@ extension Gabriel {
             /// `http`: the server answered with an error status, see ``Gabriel/Error/response``.
             /// The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
             /// (refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
-            /// `send`, `receive`, `protocolError` (malformed response), `invalidArgument` (bad URL)
-            /// and `internal`.
+            /// `send`, `receive`, `protocolError` (malformed response), `invalidArgument` (a bad
+            /// URL, a method or header name that is not an HTTP token, or a header value or
+            /// user agent with a control character other than tab) and `internal`.
             case http, timeout, resolve, connect, tls, tooManyRedirects, send, receive, protocolError, invalidArgument, `internal`
         }
 
@@ -508,6 +546,16 @@ extension Gabriel.Error.Kind {
         default: self = .internal
         }
     }
+}
+
+/// Whether `s` can be a header value: no control character but tab (RFC 9110 5.5).
+func isFieldValue(_ s: String) -> Bool {
+    !s.unicodeScalars.contains { ($0.value < 0x20 && $0 != "\t") || $0.value == 0x7F }
+}
+
+/// Whether `s` is an HTTP token (RFC 9110 5.6.2): a method or a header name.
+func isToken(_ s: String) -> Bool {
+    !s.isEmpty && s.utf8.allSatisfy { $0 > 0x20 && $0 < 0x7F && !#""(),/:;<=>?@[\]{}"#.utf8.contains($0) }
 }
 
 private func withOptionalCString<R>(_ s: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {

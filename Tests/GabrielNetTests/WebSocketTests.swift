@@ -50,6 +50,15 @@ extension Server {
         await #expect(throws: Gabriel.Error.self) { try await socket.send("late") }
     }
 
+    @Test(arguments: [("X-A", "a\r\nX-Injected: yes"), ("X-A", "a\0b"), ("X A", "a")])
+    func headersThatWouldInjectAreRefused(name: String, value: String) async throws {
+        let api = Gabriel(baseURL: server.url("/"))
+        await #expect { try await api.webSocket("ws", headers: [name: value]) } throws: {
+            ($0 as? Gabriel.Error)?.kind == .invalidArgument
+        }
+        #expect(server.webSocketsOpen == 0)
+    }
+
     @Test func invalidCloseCodeThrowsAndKeepsTheSocketOpen() async throws {
         let socket = try await Gabriel(baseURL: server.url("/")).webSocket("ws")
         for code in [999, 1005, 1006, 2000, 5000] {
