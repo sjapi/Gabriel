@@ -57,7 +57,9 @@ typedef enum gab_error {
 /** One HTTP header line. */
 typedef struct gab_header {
     const char *name;               /**< header name, case-insensitive; an HTTP token (letters, digits, !#$%&'*+-.^_`|~) */
-    const char *value;              /**< header value: no control character but HTAB */
+    const char *value;              /**< header value: no control character but HTAB; "" or only
+                                         spaces and tabs sends the header empty, except for Host,
+                                         Content-Length and Transfer-Encoding, which refuse it */
 } gab_header;
 
 /* ---- client ------------------------------------------------------------- */
@@ -110,7 +112,9 @@ typedef struct gab_request {
     const void *body;                /**< request body or NULL; copied when the request starts */
     size_t body_length;              /**< body size in bytes */
     double timeout;                  /**< whole transfer, seconds; 0: no limit */
-    uint32_t max_redirects;          /**< 0: redirects are returned, not followed */
+    uint32_t max_redirects;          /**< 0: redirects are returned, not followed. A request to an
+                                          https URL never follows one to http: it fails with
+                                          GAB_ERR_PROTOCOL */
 } gab_request;
 
 /** A request with no body, a 60 s timeout and up to 10 redirects. */
@@ -150,9 +154,10 @@ typedef struct gab_callbacks {
 } gab_callbacks;
 
 /** Starts a request. Returns 0 without calling any callback when the client,
- *  request or URL is invalid, the method or a header name is not an HTTP token, or
- *  a header value holds a control character other than HTAB. Request data is copied
- *  before returning. */
+ *  request or URL is invalid, the method or a header name is not an HTTP token,
+ *  a header value holds a control character other than HTAB, or Host,
+ *  Content-Length or Transfer-Encoding is blank. Request data is copied before
+ *  returning. */
 gab_task gab_client_start(gab_client *client, const gab_request *request, const gab_callbacks *callbacks);
 
 /** Cancels a running request; its on_complete follows with GAB_ERR_CANCELLED.

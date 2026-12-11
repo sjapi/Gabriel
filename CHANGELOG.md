@@ -15,6 +15,13 @@ fixes without breaking changes.
 The next release is 0.3.0, not 0.2.1: the changes below under "Changed" can
 break code that built or worked with 0.2.0.
 
+### Added
+
+- Server-sent events: `Gabriel.events(_:query:headers:)` returns the events of a
+  `text/event-stream` response as a `Gabriel.EventStream`, an async sequence of
+  `Gabriel.ServerSentEvent` that also keeps the last event ID and the reconnection
+  time the server asked for.
+
 ### Changed
 
 - Header values with CR, LF or another control character but tab, header names or
@@ -29,9 +36,37 @@ break code that built or worked with 0.2.0.
   lone CR or LF could add lines to the part's header). Other control characters,
   NUL included, are percent-encoded too. A part `contentType` with a control
   character other than tab fails the request with `.invalidArgument`.
+- A header whose value is empty, or only spaces and tabs, is now sent as an empty
+  header (`X-Name:`), in Swift and in C (`gab_header`). Before, curl read such a
+  header as "remove this header": it was not sent, and curl also left out its own
+  header of that name. So `""` for `Accept`, `Expect` or `User-Agent` used to
+  remove curl's `Accept: */*`, `Expect: 100-continue` or user agent line; now it
+  sends that header with an empty value. The empty header still takes the place
+  of curl's own header of that name, so `Expect: ""` still keeps curl from sending
+  `Expect: 100-continue`. An empty `Host`, `Content-Length` or `Transfer-Encoding`
+  is refused (`.invalidArgument`; C: `gab_client_start` and `gab_ws_open` return
+  0): it would break the request, or send a second, empty framing header next to
+  curl's own `Content-Length`. There is no longer a way to remove a header that
+  curl adds on its own. A header you set yourself is left out by not setting it,
+  or with `Request.setValue(nil, forHeader:)`.
+- A successful response whose body does not decode into the type asked for now
+  throws `Gabriel.Error` of the new kind `.decoding`, with the response and a message
+  that names the failing key path, instead of a bare `DecodingError`. A `catch` for
+  `DecodingError` no longer catches it, and a `switch` over `Gabriel.Error.Kind`
+  needs the new case.
+- Security: a request to an `https` URL no longer follows a redirect to plain
+  `http`; it fails with `.protocolError` (C: `GAB_ERR_PROTOCOL`). On a redirect,
+  curl drops only `Authorization` and `Cookie` (and only for another origin), so other
+  headers, such as an API key in a custom header, went out unencrypted. Redirects
+  from `http` to `https`, and between `https` URLs, are followed as before.
 - A client makes its WebSocket multi handle only for its first WebSocket, so an
   HTTP-only client uses one fewer curl multi handle and socket pair and does
   not poll it.
+
+### Fixed
+
+- A body from `Gabriel.stream(for:)` no longer fails with `CancellationError` when
+  nothing else keeps the client alive: the stream now holds the client until it ends.
 
 ## [0.2.0] - 2026-12-11
 

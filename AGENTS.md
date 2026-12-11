@@ -12,7 +12,7 @@ async/await layer on top.
 | Path | What |
 |---|---|
 | `Sources/CGabriel/` | C99 core. Public header `include/gabriel.h`, prefix `gab_` / `GAB_` |
-| `Sources/GabrielNet/` | Swift API. `Gabriel.swift`: client, Request, Response, Error, C bridge. `API.swift`: verbs, auth, retry, bodies. `WebSocket.swift`: WebSockets |
+| `Sources/GabrielNet/` | Swift API. `Gabriel.swift`: client, Request, Response, Error, C bridge. `API.swift`: verbs, auth, retry, bodies. `WebSocket.swift`: WebSockets. `Events.swift`: server-sent events |
 | `Sources/GabrielNet/Gabriel.docc/` | DocC articles |
 | `Tests/GabrielTestSupport/test_server.c` | in-process HTTP/HTTPS server every test talks to; HTTP/2 over TLS with `ts_server_start_http2`, HTTP/3 over QUIC (same port number, UDP) with `ts_server_start_http3` |
 | `Tests/CGabrielTests/`, `Tests/GabrielNetTests/` | Swift Testing suites |

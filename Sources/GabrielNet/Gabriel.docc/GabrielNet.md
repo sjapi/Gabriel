@@ -51,6 +51,9 @@ nghttp3 (HTTP/3).
 
 - <doc:WebSockets>
 - ``Gabriel/WebSocket``
+- <doc:ServerSentEvents>
+- ``Gabriel/ServerSentEvent``
+- ``Gabriel/EventStream``
 
 ### Files and Testing
 

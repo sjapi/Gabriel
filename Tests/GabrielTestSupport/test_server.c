@@ -50,6 +50,7 @@ struct ts_server {
     atomic_uint ws_pings;          /* PING frames received by /ws */
     atomic_int ws_close_code;      /* status code of the last CLOSE frame /ws received */
     atomic_int ws_open;            /* /ws connections currently open */
+    atomic_int endless_open;       /* /endless responses still being sent */
     atomic_int tls_delay_ms;       /* wait this long before each TCP TLS handshake */
     pthread_mutex_t lock;
     pthread_cond_t idle;
@@ -226,7 +227,7 @@ static const char *header_value(const char *headers, const char *name, size_t *l
 static bool handle(conn *c, const char *method, const char *path, const char *headers, const char *body,
                    size_t body_len) {
     bool head = !strcmp(method, "HEAD");
-    int arg = 0;
+    int arg = 0, arg2 = 0;
 
     if (!strcmp(path, "/get")) {
         char out[256];
@@ -279,6 +280,11 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
         snprintf(out, sizeof out, "status %d", arg);
         return respond_text(c, arg, out, head);
     }
+    if (!strncmp(path, "/redirect-to?", 13)) { /* 302 to the URL after "?" */
+        char loc[600];
+        snprintf(loc, sizeof loc, "Location: %s\r\n", path + 13);
+        return respond(c, 302, loc, NULL, 0, head, false);
+    }
     if (sscanf(path, "/redirect/%d", &arg) == 1) {
         char loc[128];
         if (arg > 1) snprintf(loc, sizeof loc, "Location: /redirect/%d\r\n", arg - 1);
@@ -324,6 +330,46 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
             if (!conn_write(c, frame, (size_t)fl) || !sleep_ms(c->server, 30)) return false;
         }
         return conn_write(c, "0\r\n\r\n", 5);
+    }
+    if (!strcmp(path, "/sse")) { /* server-sent events, cut into chunks at awkward places */
+        static const char *const pieces[] = {
+            "\xEF\xBB\xBF: a comment, then the first event\n",
+            "event: greet\nid: 1\ndata: hel", "lo\n\n",
+            "data: line one\ndata: line two\n\n",
+            "data:no space\r\n\r", "\n",
+            "data: cr only\r\r",
+            "event: empty\n\n",            /* no data: not dispatched */
+            "retry: 2500\nid\ndata\n\n", /* id with no value clears it; an empty data line */
+            "data: unfinished",               /* no blank line before the end: dropped */
+        };
+        const char *h = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/event-stream\r\n\r\n";
+        if (!conn_write(c, h, strlen(h))) return false;
+        for (size_t i = 0; i < sizeof pieces / sizeof *pieces; i++) {
+            char frame[160];
+            int fl = snprintf(frame, sizeof frame, "%zx\r\n%s\r\n", strlen(pieces[i]), pieces[i]);
+            if (!conn_write(c, frame, (size_t)fl) || !sleep_ms(c->server, 5)) return false;
+        }
+        return conn_write(c, "0\r\n\r\n", 5);
+    }
+    if (sscanf(path, "/endless/%d/%d", &arg, &arg2) == 2) { /* a body that never ends */
+        char h[160], frame[1100], piece[1032];
+        snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nTransfer-Encoding: chunked\r\nContent-Type: %s\r\n\r\n", arg,
+                 reason(arg), arg == 200 ? "text/event-stream" : "text/plain");
+        if (!conn_write(c, h, strlen(h))) return false;
+        atomic_fetch_add(&c->server->endless_open, 1);
+        bool ok = true;
+        for (unsigned i = 0; ok; i++) {
+            if (arg == 200) {
+                snprintf(piece, sizeof piece, "data: tick %u\n\n", i);
+            } else {
+                memset(piece, 'x', 1024);
+                piece[1024] = 0;
+            }
+            int fl = snprintf(frame, sizeof frame, "%zx\r\n%s\r\n", strlen(piece), piece);
+            ok = conn_write(c, frame, (size_t)fl) && sleep_ms(c->server, arg2);
+        }
+        atomic_fetch_sub(&c->server->endless_open, 1);
+        return false;
     }
     if (!strcmp(path, "/gzip")) {
         char plain[1200] = "";
@@ -1905,6 +1951,7 @@ uint32_t ts_server_resumed_sessions(const ts_server *s) { return atomic_load(&((
 uint32_t ts_server_ws_pings(const ts_server *s) { return atomic_load(&((ts_server *)s)->ws_pings); }
 uint32_t ts_server_ws_pongs(const ts_server *s) { return atomic_load(&((ts_server *)s)->ws_pongs); }
 int ts_server_ws_open(const ts_server *s) { return atomic_load(&((ts_server *)s)->ws_open); }
+int ts_server_endless_open(const ts_server *s) { return atomic_load(&((ts_server *)s)->endless_open); }
 int ts_server_ws_close_code(const ts_server *s) { return atomic_load(&((ts_server *)s)->ws_close_code); }
 uint32_t ts_server_hits(const ts_server *s, int key) {
     return key >= 0 && key < 64 ? atomic_load(&((ts_server *)s)->hits[key]) : 0;

@@ -31,7 +31,8 @@ public final class Gabriel: @unchecked Sendable {
         public var transport: Transport?
 
         /// `User-Agent` header; nil sends "Gabriel/<version>". A control character other
-        /// than tab (CR, LF, NUL, ...) makes every network request throw `.invalidArgument`.
+        /// than tab (CR, LF, NUL, ...) makes every request throw `.invalidArgument`, also
+        /// one sent to a stub ``transport``.
         public var userAgent: String?
         /// PEM bundle that replaces the system trust store.
         public var caFile: String?
@@ -129,8 +130,9 @@ public final class Gabriel: @unchecked Sendable {
     }
 
     /// Throws `.invalidArgument` for what the C core refuses or a NUL would cut short: a
-    /// method or header name that is not an HTTP token, or a header value or user agent
-    /// with a control character other than tab. Runs before a stub transport as well, so
+    /// method or header name that is not an HTTP token, a header value or user agent
+    /// with a control character other than tab, or a blank `Host`, `Content-Length` or
+    /// `Transfer-Encoding`. Runs before a stub transport as well, so
     /// tests catch what would fail on the network. WebSockets ignore the method.
     func validate(_ request: Request, method checksMethod: Bool = true) throws {
         if let agent = configuration.userAgent, !isFieldValue(agent) {
@@ -146,6 +148,12 @@ public final class Gabriel: @unchecked Sendable {
             }
             guard isFieldValue(header.value) else {   // the value may be a secret: not in the message
                 throw Error(.invalidArgument, "the value of header \(header.name) holds a control character")
+            }
+            if header.value.allSatisfy({ $0 == " " || $0 == "\t" }),
+               ["Host", "Content-Length", "Transfer-Encoding"].contains(where: {
+                   $0.caseInsensitiveCompare(header.name) == .orderedSame
+               }) {
+                throw Error(.invalidArgument, "the header \(header.name) is empty")
             }
         }
     }
@@ -168,12 +176,14 @@ public final class Gabriel: @unchecked Sendable {
 
     /// Low level: returns once the response head arrives (with an empty body);
     /// the body follows as a stream. Leaving the stream early cancels the transfer.
+    /// The stream keeps the client alive until it ends.
     public func stream(for request: Request) async throws -> (Response, AsyncThrowingStream<Data, Swift.Error>) {
         try Task.checkCancellation()
         try validate(request)
         let (body, bodyContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
         let call = Call(client: try client(), streaming: bodyContinuation)
-        bodyContinuation.onTermination = { _ in call.cancel() }
+        // releasing the client would cancel the transfer, so the body keeps it alive
+        bodyContinuation.onTermination = { _ in withExtendedLifetime(self) { call.cancel() } }
         let response = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 call.responseContinuation = continuation
@@ -193,7 +203,10 @@ extension Gabriel {
     public struct Header: Sendable, Equatable {
         /// Header name, compared case-insensitively.
         public var name: String
-        /// Header value.
+        /// Header value. An empty value, or one of only spaces and tabs, is sent as an
+        /// empty header, in place of a header of that name that the network layer adds
+        /// itself; for `Host`, `Content-Length` and `Transfer-Encoding` it is refused
+        /// with `.invalidArgument`.
         public var value: String
 
         /// Creates a header.
@@ -215,7 +228,9 @@ extension Gabriel {
         public var body: Data?
         /// Whole transfer, seconds; 0 means no limit.
         public var timeout: TimeInterval = 60
-        /// 0 returns redirects instead of following them.
+        /// 0 returns redirects instead of following them. A request to an `https` URL
+        /// never follows a redirect to `http`: it throws `.protocolError`, so that its
+        /// headers are not sent unencrypted.
         public var maxRedirects: Int = 10
 
         /// Creates a request with a 60 s timeout that follows up to 10 redirects.
@@ -332,21 +347,23 @@ extension Gabriel {
         /// What went wrong.
         public enum Kind: Sendable, Equatable {
             /// `http`: the server answered with an error status, see ``Gabriel/Error/response``.
+            /// `decoding`: a successful response whose body is not the type asked for; the
+            /// message names the failing key path and ``Gabriel/Error/response`` holds the body.
             /// The rest are transport failures: `timeout`, `resolve` (unknown host), `connect`
             /// (refused or unreachable), `tls` (handshake, certificate or pin), `tooManyRedirects`,
             /// `send`, `receive`, `protocolError` (malformed response), `invalidArgument` (a bad
             /// URL, a method or header name that is not an HTTP token, or a header value or
             /// user agent with a control character other than tab) and `internal`.
-            case http, timeout, resolve, connect, tls, tooManyRedirects, send, receive, protocolError, invalidArgument, `internal`
+            case http, decoding, timeout, resolve, connect, tls, tooManyRedirects, send, receive, protocolError, invalidArgument, `internal`
         }
 
         /// What went wrong.
         public var kind: Kind
-        /// Readable detail from the transport; empty for `.http`.
+        /// Readable detail from the transport or the decoder; empty for `.http`.
         public var message: String
-        /// The server's answer, for `.http` errors.
+        /// The server's answer, for `.http` and `.decoding` errors.
         public var response: Response?
-        /// Status of the response, for `.http` errors.
+        /// Status of the response, for `.http` and `.decoding` errors.
         public var status: Int? { response?.status }
 
         /// Creates an error, for example in a stub transport.
@@ -363,6 +380,7 @@ extension Gabriel {
 
         public var description: String {
             if let response, kind == .http { return "HTTP \(response.status): \(response.text.prefix(200))" }
+            if let response, kind == .decoding { return "decoding: \(message); body: \(response.text.prefix(200))" }
             return message.isEmpty ? "\(kind)" : "\(kind): \(message)"
         }
 

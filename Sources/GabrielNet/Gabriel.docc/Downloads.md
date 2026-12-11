@@ -16,5 +16,5 @@ The file appears only when the download is complete; a failed or cancelled
 download leaves nothing behind. Downloads have no overall timeout and are not
 retried.
 
-For other streaming, such as server-sent events, use the low-level
-``Gabriel/stream(for:)``, which yields the body piece by piece.
+For server-sent events, see <doc:ServerSentEvents>. For other streaming, use
+the low-level ``Gabriel/stream(for:)``, which yields the body piece by piece.
