@@ -69,6 +69,9 @@ extension Gabriel {
         case multipart([Part])
         /// Raw bytes with the given content type.
         case data(Data, contentType: String = "application/octet-stream")
+        /// The contents of a file, read from disk while it is sent, so a large video does
+        /// not need its size in memory. See ``Gabriel/Request/bodyFile``.
+        case file(URL, contentType: String = "application/octet-stream")
 
         /// One field of a multipart/form-data body.
         public struct Part: Sendable {
@@ -240,6 +243,18 @@ extension Gabriel {
         }
     }
 
+    /// Sends `body`, by default with POST, and reports progress as its bytes go out. Use
+    /// `.file` for a large body: it is read from disk while it is sent. Auth, retries and
+    /// the status check work as for the other verbs; a retry or a
+    /// redirect that sends the body again starts the progress again from 0. `progress`
+    /// runs on the network thread, so keep it short.
+    @discardableResult
+    public func upload(_ path: String, method: Method = .post, query: Query = [:], body: Body,
+                       headers: [String: String] = [:],
+                       progress: (@Sendable (_ sent: Int64, _ total: Int64) -> Void)? = nil) async throws -> Response {
+        try await perform(makeRequest(method, path, query: query, body: body, headers: headers), uploadProgress: progress)
+    }
+
     /// Saves the body to `file` (replacing it) and reports progress as bytes arrive.
     /// Not retried; goes over the network even when a stub transport is set.
     @discardableResult
@@ -310,13 +325,17 @@ extension Gabriel {
         case .data(let data, let contentType):
             request.body = data
             request.setValue(contentType, forHeader: "Content-Type")
+        case .file(let file, let contentType):
+            request.bodyFile = file
+            request.setValue(contentType, forHeader: "Content-Type")
         }
         for (name, value) in headers.sorted(by: { $0.key < $1.key }) { request.setValue(value, forHeader: name) }
         return request
     }
 
     /// Auth, hooks, retries and token refresh around the transport.
-    func perform(_ original: Request) async throws -> Response {
+    func perform(_ original: Request,
+                 uploadProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> Response {
         let retry = configuration.retry
         var attempt = 0
         var refreshed = false
@@ -329,7 +348,7 @@ extension Gabriel {
 
             let response: Response
             do {
-                response = try await transport(request)
+                response = try await transport(request, uploadProgress: uploadProgress)
             } catch let error as Error where retryable && error.isTransient {
                 attempt += 1
                 try await Task.sleep(for: .seconds(backoff(attempt)))
@@ -353,10 +372,11 @@ extension Gabriel {
         }
     }
 
-    func transport(_ request: Request) async throws -> Response {
+    func transport(_ request: Request,
+                   uploadProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> Response {
         try validate(request)   // also for a stub, so tests catch what the network refuses
         if let stub = configuration.transport { return try await stub(request) }
-        return try await data(for: request)
+        return try await data(for: request, uploadProgress: uploadProgress)
     }
 
     /// Adds credentials; returns the bearer token used, for the refresh check.

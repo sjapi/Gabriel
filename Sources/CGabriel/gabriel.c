@@ -3,7 +3,7 @@
  * through libcurl's multi interface (curl_multi_perform + curl_multi_poll).
  * Other threads only touch the client under `lock`: they queue new transfers
  * and cancellation requests, then wake the network thread with
- * curl_multi_wakeup.
+ * curl_multi_wakeup, called with the client's lock held (the multi can be replaced).
  *
  * A WebSocket is one more transfer: curl does the handshake and the framing.
  * Received frames arrive in the write callback (curl_ws_meta tells their type
@@ -30,7 +30,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <time.h>
 
 #define GAB_VERSION "0.3.0"
@@ -99,6 +103,10 @@ typedef struct transfer {
     void *body;
     size_t body_length;
     bool has_body;
+    bool has_file;                  /* the body is read from body_fd instead of body */
+    int body_fd;
+    curl_off_t file_offset;         /* where the next read of body_fd starts */
+    curl_off_t progress_sent;       /* body bytes last reported to on_upload_progress */
     double timeout;
     uint32_t max_redirects;
     gab_callbacks callbacks;
@@ -141,6 +149,7 @@ struct gab_client {
     ws_socket *sockets;             /* WebSockets that have not completed yet */
     gab_task next_id;
     bool stopping;
+    bool reset_requested;          /* gab_client_reset_connections was called */
     bool detach_on_exit;           /* destroyed from its own network thread */
 
     /* network thread only */
@@ -151,6 +160,7 @@ struct gab_client {
     /* immutable after create */
     char *user_agent, *ca_file, *pin;
     double connect_timeout;
+    long max_connections_per_host;
     double ws_ping_interval;
     gab_http_version http_version;
 };
@@ -350,6 +360,7 @@ static void transfer_free(transfer *t) {
     free(t->method);
     free(t->url);
     free(t->body);
+    if (t->has_file) close(t->body_fd);
     free(t);
 }
 
@@ -796,6 +807,33 @@ static int on_debug(CURL *easy, curl_infotype type, char *data, size_t size, voi
 /* Whether t's request sends a body (POST always does, maybe an empty one). */
 static bool sends_body(const transfer *t) { return t->has_body || !strcmp(t->method, "POST"); }
 
+static size_t file_read(char *buf, size_t size, size_t count, void *user) {
+    transfer *t = user;
+    ssize_t n;
+    do n = pread(t->body_fd, buf, size * count, (off_t)t->file_offset);
+    while (n < 0 && errno == EINTR);
+    if (n < 0) return CURL_READFUNC_ABORT;
+    t->file_offset += n;
+    return (size_t)n;
+}
+
+static int file_seek(void *user, curl_off_t offset, int origin) {
+    transfer *t = user;
+    if (origin != SEEK_SET || offset < 0) return CURL_SEEKFUNC_CANTSEEK;
+    t->file_offset = offset;
+    return CURL_SEEKFUNC_OK;
+}
+
+static int on_progress(void *user, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
+    (void)dltotal, (void)dlnow, (void)ultotal;
+    transfer *t = user;
+    if (t->has_body && ulnow > t->progress_sent) {
+        t->progress_sent = ulnow;
+        t->callbacks.on_upload_progress(t->callbacks.context, (uint64_t)ulnow, (uint64_t)t->body_length);
+    }
+    return 0;
+}
+
 /* Sets the method and the body of t's next request. */
 static void set_method(transfer *t) {
     CURL *e = t->easy;
@@ -804,9 +842,21 @@ static void set_method(transfer *t) {
     } else if (strcmp(t->method, "GET") || t->has_body) {
         curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, t->method);
     }
-    if (sends_body(t)) {
+    if (t->has_file) { /* POST from the read callback: no POSTFIELDS */
+        curl_easy_setopt(e, CURLOPT_POST, 1L);
+        curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)t->body_length);
+        curl_easy_setopt(e, CURLOPT_READFUNCTION, file_read);
+        curl_easy_setopt(e, CURLOPT_READDATA, t);
+        curl_easy_setopt(e, CURLOPT_SEEKFUNCTION, file_seek);
+        curl_easy_setopt(e, CURLOPT_SEEKDATA, t);
+    } else if (sends_body(t)) {
         curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)t->body_length);
         curl_easy_setopt(e, CURLOPT_POSTFIELDS, t->body ? t->body : "");
+    }
+    if (t->callbacks.on_upload_progress) {
+        curl_easy_setopt(e, CURLOPT_XFERINFOFUNCTION, on_progress);
+        curl_easy_setopt(e, CURLOPT_XFERINFODATA, t);
+        curl_easy_setopt(e, CURLOPT_NOPROGRESS, 0L);
     }
 }
 
@@ -1025,6 +1075,8 @@ static bool retry_on_new_connection(gab_client *c, transfer *t, CURLcode result)
     curl_easy_getinfo(t->easy, CURLINFO_HEADER_SIZE, &header_bytes);
     if (connects != 0 || header_bytes != 0 || t->bytes_received || t->response_delivered) return false;
     t->retried = true;
+    t->file_offset = 0;
+    t->progress_sent = 0;
     clear_headers(t);
     t->error[0] = '\0';
     curl_multi_remove_handle(c->multi, t->easy);
@@ -1156,6 +1208,8 @@ static void follow_redirect(gab_client *c, transfer *t) {
         curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)-1);
         curl_easy_setopt(e, CURLOPT_HTTPGET, 1L);
     }
+    t->file_offset = 0; /* a body sent again is sent from its start */
+    t->progress_sent = 0;
     if (t->cross_origin || t->body_dropped) {
         struct curl_slist *list = redirect_headers(t);
         curl_easy_setopt(e, CURLOPT_HTTPHEADER, list);
@@ -1190,6 +1244,31 @@ static void client_free(gab_client *c) {
     free(c);
 }
 
+static CURLM *http_multi(const gab_client *c) {
+    CURLM *m = curl_multi_init();
+    if (m) curl_multi_setopt(m, CURLMOPT_MAX_HOST_CONNECTIONS, c->max_connections_per_host);
+    return m;
+}
+
+/* Fails every running request and WebSocket, then closes every connection by replacing
+ * both multi handles (curl cannot close only its idle connections). Other threads call
+ * curl_multi_wakeup(c->multi) only with the lock held, so the swap is safe. */
+static void reset_connections(gab_client *c) {
+    while (c->running) finish_with_code(c, c->running, GAB_ERR_RECEIVE, 1006, "the network changed");
+    CURLM *fresh = http_multi(c); /* NULL only out of memory: then the old connections stay */
+    if (fresh) {
+        pthread_mutex_lock(&c->lock);
+        CURLM *old = c->multi;
+        c->multi = fresh;
+        /* a request queued since this loop took the queue woke the old multi: wake the new one */
+        curl_multi_wakeup(fresh);
+        pthread_mutex_unlock(&c->lock);
+        curl_multi_cleanup(old);
+    }
+    curl_multi_cleanup(c->ws_multi); /* made again for the next WebSocket */
+    c->ws_multi = NULL;
+}
+
 static void *network_main(void *arg) {
     gab_client *c = arg;
     for (;;) {
@@ -1204,7 +1283,11 @@ static void *network_main(void *arg) {
             c->cancel_count = 0;
         }
         bool stopping = c->stopping;
+        bool reset = c->reset_requested && !stopping;
+        c->reset_requested = false;
         pthread_mutex_unlock(&c->lock);
+        /* before the queued requests are added: they go out on the new network */
+        if (reset) reset_connections(c);
 
         /* queued is newest first; add oldest first */
         transfer *ordered = NULL;
@@ -1314,7 +1397,8 @@ gab_client *gab_client_create(const gab_config *config) {
     gab_config cfg = config ? *config : gab_config_default();
     if (cfg.user_agent && !is_field_value(cfg.user_agent)) return NULL;
     gab_client *c = calloc(1, sizeof *c);
-    c->multi = curl_multi_init();
+    c->max_connections_per_host = (long)(cfg.max_connections_per_host ? cfg.max_connections_per_host : 6);
+    c->multi = http_multi(c);
     if (!c->multi) {
         free(c);
         return NULL;
@@ -1328,8 +1412,6 @@ gab_client *gab_client_create(const gab_config *config) {
     c->ws_ping_interval = cfg.ws_ping_interval > 0 ? cfg.ws_ping_interval : 0;
     c->http_version = cfg.http_version == GAB_HTTP_1_1 || cfg.http_version == GAB_HTTP_3 ? cfg.http_version
                                                                                           : GAB_HTTP_AUTOMATIC;
-    curl_multi_setopt(c->multi, CURLMOPT_MAX_HOST_CONNECTIONS,
-                      (long)(cfg.max_connections_per_host ? cfg.max_connections_per_host : 6));
     pthread_mutex_init(&c->lock, NULL);
     if (pthread_create(&c->thread, NULL, network_main, c) != 0) {
         client_free(c);
@@ -1344,12 +1426,12 @@ void gab_client_destroy(gab_client *c) {
     pthread_mutex_lock(&c->lock);
     c->stopping = true;
     c->detach_on_exit = own_thread;
+    if (!own_thread) curl_multi_wakeup(c->multi);
     pthread_mutex_unlock(&c->lock);
     if (own_thread) { /* called from a callback: the thread cleans up after itself */
         pthread_detach(c->thread);
         return;
     }
-    curl_multi_wakeup(c->multi);
     pthread_join(c->thread, NULL);
     client_free(c);
 }
@@ -1422,8 +1504,8 @@ static gab_task enqueue(gab_client *c, transfer *t) {
         c->sockets = t->ws;
     }
     gab_task id = t->id;
-    pthread_mutex_unlock(&c->lock);
     curl_multi_wakeup(c->multi);
+    pthread_mutex_unlock(&c->lock);
     return id;
 }
 
@@ -1439,7 +1521,20 @@ gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_c
     t->timeout = request->timeout;
     t->max_redirects = request->max_redirects;
     t->callbacks = *callbacks;
-    if (request->body) {
+    if (request->body_file) {
+        struct stat st;
+        /* O_NONBLOCK: opening a FIFO would wait for a writer; only regular files are sent */
+        bool head = request->method && !strcmp(request->method, "HEAD");
+        int fd = request->body || head ? -1 : open(request->body_file, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (uintmax_t)st.st_size > SIZE_MAX) {
+            if (fd >= 0) close(fd);
+            transfer_free(t);
+            return 0;
+        }
+        t->has_body = t->has_file = true;
+        t->body_fd = fd;
+        t->body_length = (size_t)st.st_size;
+    } else if (request->body) {
         t->has_body = true;
         t->body_length = request->body_length;
         t->body = malloc(request->body_length ? request->body_length : 1);
@@ -1463,17 +1558,29 @@ bool gab_client_cancel(gab_client *c, gab_task task) {
             break;
         }
     }
-    if (live) push_id(&c->cancels, &c->cancel_count, &c->cancel_cap, task);
+    if (live) {
+        push_id(&c->cancels, &c->cancel_count, &c->cancel_cap, task);
+        curl_multi_wakeup(c->multi);
+    }
     pthread_mutex_unlock(&c->lock);
-    if (live) curl_multi_wakeup(c->multi);
     return live;
+}
+
+void gab_client_reset_connections(gab_client *c) {
+    if (!c) return;
+    pthread_mutex_lock(&c->lock);
+    if (!c->stopping) {
+        c->reset_requested = true;
+        curl_multi_wakeup(c->multi);
+    }
+    pthread_mutex_unlock(&c->lock);
 }
 
 
 /* ---- WebSockets ----------------------------------------------------------------- */
 
 gab_task gab_ws_open(gab_client *c, const gab_request *request, const gab_ws_callbacks *callbacks) {
-    if (!c || !request || !callbacks || !headers_valid(request)) return 0;
+    if (!c || !request || !callbacks || request->body_file || !headers_valid(request)) return 0;
     char *url = checked_url(request->url, true);
     if (!url) return 0;
     transfer *t = calloc(1, sizeof *t);
@@ -1512,10 +1619,10 @@ static bool ws_enqueue(gab_client *c, gab_task id, ws_frame *f, bool closing) {
     if (ok) {
         frame_push(&w->out, &w->out_tail, f);
         if (closing) ws_mark_closing(w, f->length >= 2 ? (f->data[0] << 8 | f->data[1]) : 0);
+        curl_multi_wakeup(c->multi);
     }
     pthread_mutex_unlock(&c->lock);
-    if (ok) curl_multi_wakeup(c->multi);
-    else free(f);
+    if (!ok) free(f);
     return ok;
 }
 

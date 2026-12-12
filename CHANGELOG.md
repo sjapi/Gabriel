@@ -12,6 +12,35 @@ fixes without breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Uploads: `Gabriel.upload(_:method:query:body:headers:progress:)` sends a body
+  and reports progress as its bytes go out. The new body `.file(_:contentType:)`
+  sends a file read from disk in pieces, with every verb, so a large video does
+  not need its size in memory. Low level: `Request.bodyFile` and
+  `data(for:uploadProgress:)`. See the article "Downloads and Uploads".
+- Each client watches the network and closes its connections when the network
+  they use is gone, as when an iPhone leaves Wi-Fi for cellular. Before, a
+  request on such a connection waited for its whole timeout (60 s by default).
+  Requests in flight fail with `.receive`, and the safe ones are retried on a new
+  connection.
+- C: `gab_client_reset_connections` closes every connection after the network is
+  gone, so that a request does not wait for its whole timeout on a connection
+  that says nothing. Running requests fail with `GAB_ERR_RECEIVE`.
+- C: `gab_request.body_file` sends a file as the body. It is read from disk in
+  pieces while it is sent, so a large upload does not need its size in memory.
+  `gab_callbacks.on_upload_progress` reports the body bytes sent, for a file or
+  a body in memory.
+
+### Changed
+
+- `Gabriel.Body` has a new case, `.file`: a `switch` over it with no `default`
+  needs one more case.
+- C: `gab_callbacks` has a new last field, `on_upload_progress`. Code that sets
+  the fields by name, or starts from `{0}`, builds as before; Swift code that
+  calls the memberwise `gab_callbacks(...)` init needs `on_upload_progress: nil`.
+  Build again against the new header: the struct is larger.
+
 ## [0.3.0] - 2026-12-13
 
 This release is 0.3.0, not 0.2.1: the changes below under "Changed" can

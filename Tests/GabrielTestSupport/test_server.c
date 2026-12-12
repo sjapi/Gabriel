@@ -578,6 +578,12 @@ static void ws_loop(conn *c, const char *path, const char *headers) {
     }
     c->slow = strstr(query, "slow") != NULL;
     c->slow_start = now_seconds();
+    if (c->slow) {
+        /* a small, fixed receive buffer: the kernel grows it to megabytes on loopback, and
+           a PING queued behind that much data would reach the reader seconds late */
+        int size = 64 << 10;
+        setsockopt(c->fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
+    }
     bool silent = strstr(query, "silent") != NULL, deaf = strstr(query, "deaf") != NULL;
     int close_code = 0;
     const char *cl = strstr(query, "close=");

@@ -95,7 +95,8 @@ final class Client {
     /// Starts a request and returns its recorder; strings are copied by the client.
     @discardableResult
     func start(_ url: String, method: String = "GET", headers: [(String, String)] = [], body: Data? = nil,
-               timeout: Double = 10, maxRedirects: UInt32 = 10, recorder: Recorder = Recorder()) -> Recorder {
+               bodyFile: String? = nil, timeout: Double = 10, maxRedirects: UInt32 = 10,
+               recorder: Recorder = Recorder()) -> Recorder {
         let names = headers.map { strdup($0.0)! }, values = headers.map { strdup($0.1)! }
         defer { (names + values).forEach { free($0) } }
         var cHeaders = zip(names, values).map { gab_header(name: $0, value: $1) }
@@ -110,6 +111,9 @@ final class Client {
                         request.max_redirects = maxRedirects
                         request.headers = UnsafePointer(h.baseAddress)
                         request.header_count = h.count
+                        let file = bodyFile.map { strdup($0)! }
+                        defer { free(file) }
+                        request.body_file = UnsafePointer(file)
                         guard let body else { return gab_client_start(self.raw, &request, &callbacks) }
                         return body.withUnsafeBytes { b in
                             request.body = b.baseAddress ?? UnsafeRawPointer(bitPattern: 1)
@@ -130,8 +134,10 @@ final class Client {
 
     /// Runs a request to completion.
     func fetch(_ url: String, method: String = "GET", headers: [(String, String)] = [], body: Data? = nil,
-               timeout: Double = 10, maxRedirects: UInt32 = 10) -> Recorder {
-        let r = start(url, method: method, headers: headers, body: body, timeout: timeout, maxRedirects: maxRedirects)
+               bodyFile: String? = nil, timeout: Double = 10, maxRedirects: UInt32 = 10,
+               recorder: Recorder = Recorder()) -> Recorder {
+        let r = start(url, method: method, headers: headers, body: body, bodyFile: bodyFile, timeout: timeout,
+                      maxRedirects: maxRedirects, recorder: recorder)
         #expect(r.wait(), "request did not complete")
         return r
     }
@@ -144,7 +150,15 @@ final class Recorder: @unchecked Sendable {
     /// Optional detector shared by the recorders of one client.
     let monitor: OverlapMonitor?
 
-    init(monitor: OverlapMonitor? = nil) { self.monitor = monitor }
+    /// With `progress`, records every on_upload_progress call.
+    init(monitor: OverlapMonitor? = nil, progress: Bool = false) {
+        self.monitor = monitor
+        self.recordsProgress = progress
+    }
+
+    private let recordsProgress: Bool
+    private var _progress: [(sent: UInt64, total: UInt64)] = []
+    var progress: [(sent: UInt64, total: UInt64)] { lock.withLock { _progress } }
 
     var task: gab_task = 0
     private var _events: [String] = []
@@ -224,7 +238,11 @@ final class Recorder: @unchecked Sendable {
                 }
                 r.leave()
                 r.done.signal()
-            })
+            },
+            on_upload_progress: recordsProgress ? { ctx, sent, total in
+                let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
+                r.lock.withLock { r._progress.append((sent, total)) }
+            } : nil)
     }
 }
 
