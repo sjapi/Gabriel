@@ -8,7 +8,7 @@ In Xcode choose File > Add Package Dependencies and enter
 `https://github.com/sjapi/Gabriel`, or add it to `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.2.0"))
+.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.3.0"))
 // target dependency:
 .product(name: "GabrielNet", package: "Gabriel")
 ```

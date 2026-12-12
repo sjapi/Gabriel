@@ -33,7 +33,7 @@
 #include <sys/socket.h>
 #include <time.h>
 
-#define GAB_VERSION "0.2.0"
+#define GAB_VERSION "0.3.0"
 #define REDIRECT_BODY_MAX (64u << 10) /* a longer redirect body is cut off: its request is followed at once */
 #define WS_MAX_MESSAGE (16u << 20)    /* larger messages close the socket with 1009 */
 #define WS_CLOSE_TIMEOUT 2.0          /* seconds to wait for the server's CLOSE */

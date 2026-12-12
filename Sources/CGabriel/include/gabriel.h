@@ -241,7 +241,7 @@ bool gab_ws_close(gab_client *client, gab_task ws, int code, const char *reason)
 /** Short name of an error, such as "timeout". */
 const char *gab_error_name(gab_error error);
 
-/** "Gabriel/0.2.0 libcurl/x.y.z OpenSSL/x.y.z ... nghttp2/x.y.z ngtcp2/x.y.z nghttp3/x.y.z" */
+/** "Gabriel/0.3.0 libcurl/x.y.z OpenSSL/x.y.z ... nghttp2/x.y.z ngtcp2/x.y.z nghttp3/x.y.z" */
 const char *gab_version(void);
 
 #ifdef __cplusplus
