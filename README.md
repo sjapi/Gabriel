@@ -18,6 +18,8 @@ libcurl, OpenSSL, nghttp2, ngtcp2 and nghttp3, built from pinned sources.
 - A daily CVE check of every bundled library
 - About 3.4 MB in an iOS app (1.6 MB compressed)
 
+Gabriel is in the official [list of libcurl bindings](https://curl.se/libcurl/bindings.html), under Swift.
+
 ## Installation
 
 In Xcode: File > Add Package Dependencies, `https://github.com/sjapi/Gabriel`.
