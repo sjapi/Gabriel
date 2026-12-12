@@ -267,6 +267,20 @@ final class Recorder: @unchecked Sendable {
         let key = Gabriel(baseURL: server.url("/")) { $0.auth = .header(name: "X-API-Key", value: "k") }
         #expect(try await key.get("headers").text.contains("X-API-Key: k"))
     }
+
+    @Test func authStaysWithTheOriginOnARedirect() async throws {
+        let other = Server()
+        let key = Gabriel(baseURL: server.url("/")) {
+            $0.auth = .header(name: "X-API-Key", value: "k")
+            $0.headers = ["Accept-Language": "fr"]
+        }
+        let same = try await key.get(server.url("/redirect-to?\(server.url("/headers"))").absoluteString)
+        #expect(same.text.contains("X-API-Key: k"))
+        let away = try await key.get(server.url("/redirect-to?\(other.url("/headers"))").absoluteString)
+        #expect(away.url == other.url("/headers"))
+        #expect(away.text.contains("Accept-Language: fr"))
+        #expect(!away.text.contains("X-API-Key"))
+    }
 }
 
 @Suite struct StubTests {

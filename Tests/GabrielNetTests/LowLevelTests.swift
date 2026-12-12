@@ -112,6 +112,17 @@ func eventually(_ seconds: Double = 20, _ condition: () -> Bool) async -> Bool {
         #expect(chunks.count >= 2)
     }
 
+    @Test func streamFollowsARedirectToAnotherOrigin() async throws {
+        let other = Server()
+        let request = Gabriel.Request(url: server.url("/redirect-to?\(other.url("/stream/3"))"))
+        let (response, body) = try await client.stream(for: request)
+        #expect(response.status == 200)
+        #expect(response.url == other.url("/stream/3"))
+        var text = ""
+        for try await chunk in body { text += String(decoding: chunk, as: UTF8.self) }
+        #expect(text == "chunk-0\nchunk-1\nchunk-2\n")
+    }
+
     @Test func streamKeepsATemporaryClientAlive() async throws {
         // nothing else holds the client: before the fix its release cancelled the body
         let (_, body) = try await Gabriel().stream(for: Gabriel.Request(url: server.url("/stream/5")))
