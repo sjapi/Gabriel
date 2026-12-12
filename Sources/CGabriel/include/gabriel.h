@@ -113,7 +113,7 @@ typedef struct gab_request {
     size_t body_length;              /**< body size in bytes */
     const char *body_file;           /**< path of a regular file to send as the body in place of body, or
                                           NULL. It is opened when the request starts (gab_client_start
-                                          returns 0 when it cannot be, or when body is set too), and read
+                                          returns 0 when it cannot be, when body is set too, or for HEAD), and read
                                           in pieces while it is sent, so it is never held in memory. Its
                                           size is taken then: the file must not change while it is sent.
                                           Sent again from its start after a redirect that keeps the body.

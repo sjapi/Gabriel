@@ -143,9 +143,9 @@ public final class Gabriel: @unchecked Sendable {
     func validate(_ request: Request, method checksMethod: Bool = true) throws {
         if let file = request.bodyFile {
             guard request.body == nil else { throw Error(.invalidArgument, "a request has a body or a body file, not both") }
-            var isDirectory: ObjCBool = false
-            guard file.isFileURL, FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory),
-                  !isDirectory.boolValue, FileManager.default.isReadableFile(atPath: file.path) else {
+            guard request.method != .head else { throw Error(.invalidArgument, "a HEAD request cannot send a body file") }
+            let type = try? FileManager.default.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType
+            guard file.isFileURL, type == .typeRegular, FileManager.default.isReadableFile(atPath: file.path) else {
                 throw Error(.invalidArgument, "cannot read the body file \(file.path)")
             }
         }
@@ -248,7 +248,8 @@ extension Gabriel {
         public var body: Data?
         /// A file sent as the body in place of ``body``, read from disk in pieces while it
         /// is sent, so it is never held in memory. It must be a regular file that does not
-        /// change while it is sent. Setting both this and ``body`` throws `.invalidArgument`.
+        /// change while it is sent. Setting both this and ``body``, or this with HEAD,
+        /// throws `.invalidArgument`.
         public var bodyFile: URL?
         /// Whole transfer, seconds; 0 means no limit.
         public var timeout: TimeInterval = 60

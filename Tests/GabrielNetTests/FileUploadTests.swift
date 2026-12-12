@@ -85,6 +85,15 @@ func temporaryFile(_ data: Data) throws -> URL {
         }
         let file = try temporaryFile(Data("x".utf8))
         defer { try? FileManager.default.removeItem(at: file) }
+        await #expect { try await stubbed.send(.head, "echo", body: .file(file)) } throws: {
+            ($0 as? Gabriel.Error)?.kind == .invalidArgument
+        }
+        let fifo = FileManager.default.temporaryDirectory.appendingPathComponent("gabriel-fifo-\(UUID().uuidString)")
+        #expect(mkfifo(fifo.path, 0o600) == 0)
+        defer { unlink(fifo.path) }
+        await #expect { try await stubbed.post("echo", body: .file(fifo)) } throws: {
+            ($0 as? Gabriel.Error)?.kind == .invalidArgument
+        }
         var both = Gabriel.Request(method: .post, url: server.url("/echo"), body: Data("y".utf8))
         both.bodyFile = file
         await #expect { try await Gabriel().data(for: both) } throws: { ($0 as? Gabriel.Error)?.kind == .invalidArgument }

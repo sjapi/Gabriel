@@ -52,6 +52,13 @@ final class TempFile {
         let file = TempFile(Data("x".utf8))
         let both = client.start(server.url("/echo"), method: "POST", body: Data("y".utf8), bodyFile: file.path)
         #expect(both.task == 0)
+        let head = client.start(server.url("/echo"), method: "HEAD", bodyFile: file.path)
+        #expect(head.task == 0)
+        let fifo = NSTemporaryDirectory() + "gabriel-fifo-\(UUID().uuidString)"
+        #expect(mkfifo(fifo, 0o600) == 0)
+        defer { unlink(fifo) }
+        let pipe = client.start(server.url("/echo"), method: "POST", bodyFile: fifo)   // returns, refused
+        #expect(pipe.task == 0)
     }
 
     @Test func fileIsSentAgainFromItsStartAfterA307() {

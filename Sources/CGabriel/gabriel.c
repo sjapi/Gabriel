@@ -1523,7 +1523,9 @@ gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_c
     t->callbacks = *callbacks;
     if (request->body_file) {
         struct stat st;
-        int fd = request->body ? -1 : open(request->body_file, O_RDONLY | O_CLOEXEC);
+        /* O_NONBLOCK: opening a FIFO would wait for a writer; only regular files are sent */
+        bool head = request->method && !strcmp(request->method, "HEAD");
+        int fd = request->body || head ? -1 : open(request->body_file, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
         if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (uintmax_t)st.st_size > SIZE_MAX) {
             if (fd >= 0) close(fd);
             transfer_free(t);
