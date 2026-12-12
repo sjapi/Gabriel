@@ -176,7 +176,8 @@ public final class Gabriel: @unchecked Sendable {
     /// URL, auth, retries or status check; error statuses are returned.
     ///
     /// `uploadProgress` gets the body bytes sent so far and the body size, each time more
-    /// are sent; it runs on the network thread, so keep it short. After a redirect that
+    /// are sent, until the whole body is sent (not when the server answers before); it
+    /// runs on the network thread, so keep it short. After a redirect that
     /// sends the body again, it starts again from 0.
     public func data(for request: Request,
                      uploadProgress: (@Sendable (_ sent: Int64, _ total: Int64) -> Void)? = nil) async throws -> Response {

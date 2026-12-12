@@ -32,6 +32,15 @@ fixes without breaking changes.
   `gab_callbacks.on_upload_progress` reports the body bytes sent, for a file or
   a body in memory.
 
+### Changed
+
+- `Gabriel.Body` has a new case, `.file`: a `switch` over it with no `default`
+  needs one more case.
+- C: `gab_callbacks` has a new last field, `on_upload_progress`. Code that sets
+  the fields by name, or starts from `{0}`, builds as before; Swift code that
+  calls the memberwise `gab_callbacks(...)` init needs `on_upload_progress: nil`.
+  Build again against the new header: the struct is larger.
+
 ## [0.3.0] - 2026-12-13
 
 This release is 0.3.0, not 0.2.1: the changes below under "Changed" can

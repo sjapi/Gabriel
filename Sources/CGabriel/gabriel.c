@@ -1255,7 +1255,7 @@ static CURLM *http_multi(const gab_client *c) {
  * curl_multi_wakeup(c->multi) only with the lock held, so the swap is safe. */
 static void reset_connections(gab_client *c) {
     while (c->running) finish_with_code(c, c->running, GAB_ERR_RECEIVE, 1006, "the network changed");
-    CURLM *fresh = http_multi(c);
+    CURLM *fresh = http_multi(c); /* NULL only out of memory: then the old connections stay */
     if (fresh) {
         pthread_mutex_lock(&c->lock);
         CURLM *old = c->multi;

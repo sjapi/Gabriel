@@ -169,8 +169,10 @@ typedef struct gab_callbacks {
     void (*on_data)(void *context, const void *data, size_t length);
     /** Always called exactly once, last. message is a readable detail or "". */
     void (*on_complete)(void *context, gab_error error, const char *message, const gab_metrics *metrics);
-    /** Optional, NULL: none. Body bytes sent so far, of total, each time more are sent; at the
-     *  end sent is total. A redirect that sends the body again starts again from 0. */
+    /** Optional, NULL: none. Body bytes sent so far, of total, each time more are sent; sent
+     *  reaches total only once the whole body is sent, so not when the server answers (413,
+     *  a redirect that drops the body) before. A redirect that sends the body again starts
+     *  again from 0. */
     void (*on_upload_progress)(void *context, uint64_t sent, uint64_t total);
 } gab_callbacks;
 
@@ -189,8 +191,8 @@ bool gab_client_cancel(gab_client *client, gab_task task);
  *  Wi-Fi for cellular: such a connection often says nothing, so a request on it would
  *  wait for its whole timeout. Every running request fails with GAB_ERR_RECEIVE and the
  *  message "the network changed", every WebSocket closes with GAB_ERR_RECEIVE and code
- *  1006, and every connection is closed. Requests started later, also those started
- *  just before this call that were not sent yet, open new connections. Thread-safe;
+ *  1006, and every connection is closed. Requests started later open new connections;
+ *  one started at about the same moment may still fail with the others. Thread-safe;
  *  returns at once, the callbacks follow on the network thread. */
 void gab_client_reset_connections(gab_client *client);
 
