@@ -105,6 +105,22 @@ private func json(_ text: String, status: Int = 200) -> Gabriel.Response {
         #expect(Gabriel.Retry(limit: 4, baseDelay: 0.5).limit == 4)
     }
 
+    @Test func uploads() async throws {
+        let api = Gabriel(baseURL: URL(string: "https://api.example.com/v1")!) {
+            $0.transport = { request in
+                #expect(request.bodyFile?.lastPathComponent == "clip.mp4")
+                #expect(request.value(forHeader: "Content-Type") == "video/mp4")
+                return Gabriel.Response()
+            }
+        }
+        let video = FileManager.default.temporaryDirectory.appendingPathComponent("clip.mp4")
+        try Data("clip".utf8).write(to: video)   // the article's file
+        defer { try? FileManager.default.removeItem(at: video) }
+        try await api.upload("videos", body: .file(video, contentType: "video/mp4")) { sent, total in
+            print("\(sent * 100 / max(total, 1))%")
+        }
+    }
+
     @Test func certificateTrust() {
         let api = Gabriel(baseURL: url) {
             $0.pinnedPublicKey = "sha256//<current key hash>;sha256//<next key hash>"

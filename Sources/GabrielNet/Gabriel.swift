@@ -135,6 +135,14 @@ public final class Gabriel: @unchecked Sendable {
     /// `Transfer-Encoding`. Runs before a stub transport as well, so
     /// tests catch what would fail on the network. WebSockets ignore the method.
     func validate(_ request: Request, method checksMethod: Bool = true) throws {
+        if let file = request.bodyFile {
+            guard request.body == nil else { throw Error(.invalidArgument, "a request has a body or a body file, not both") }
+            var isDirectory: ObjCBool = false
+            guard file.isFileURL, FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory),
+                  !isDirectory.boolValue, FileManager.default.isReadableFile(atPath: file.path) else {
+                throw Error(.invalidArgument, "cannot read the body file \(file.path)")
+            }
+        }
         if let agent = configuration.userAgent, !isFieldValue(agent) {
             throw Error(.invalidArgument, "the user agent holds a control character")
         }
@@ -160,10 +168,16 @@ public final class Gabriel: @unchecked Sendable {
 
     /// Low level: sends the request as is and collects the whole body. No base
     /// URL, auth, retries or status check; error statuses are returned.
-    public func data(for request: Request) async throws -> Response {
+    ///
+    /// `uploadProgress` gets the body bytes sent so far and the body size, each time more
+    /// are sent; it runs on the network thread, so keep it short. After a redirect that
+    /// sends the body again, it starts again from 0.
+    public func data(for request: Request,
+                     uploadProgress: (@Sendable (_ sent: Int64, _ total: Int64) -> Void)? = nil) async throws -> Response {
         try Task.checkCancellation()
         try validate(request)
         let call = Call(client: try client(), streaming: nil)
+        call.uploadProgress = uploadProgress
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 call.resultContinuation = continuation
@@ -226,6 +240,10 @@ extension Gabriel {
         public var headers: [Header] = []
         /// Request body; nil sends none.
         public var body: Data?
+        /// A file sent as the body in place of ``body``, read from disk in pieces while it
+        /// is sent, so it is never held in memory. It must be a regular file that does not
+        /// change while it is sent. Setting both this and ``body`` throws `.invalidArgument`.
+        public var bodyFile: URL?
         /// Whole transfer, seconds; 0 means no limit.
         public var timeout: TimeInterval = 60
         /// 0 returns redirects instead of following them. Gabriel follows 301, 302, 303,
@@ -421,6 +439,8 @@ private final class Call: @unchecked Sendable {
     private var response: Gabriel.Response?
     private var body = Data()
     var resultContinuation: CheckedContinuation<Gabriel.Response, Swift.Error>?
+    /// Set before start; called on the network thread.
+    var uploadProgress: (@Sendable (Int64, Int64) -> Void)?
     var responseContinuation: CheckedContinuation<Gabriel.Response, Swift.Error>?
 
     init(client: OpaquePointer, streaming: AsyncThrowingStream<Data, Swift.Error>.Continuation?) {
@@ -431,7 +451,8 @@ private final class Call: @unchecked Sendable {
     func start(_ request: Gabriel.Request) {
         let context = Unmanaged.passRetained(self).toOpaque()   // released in on_complete
         var callbacks = gab_callbacks(context: context, on_response: callOnResponse, on_data: callOnData,
-                                      on_complete: callOnComplete, on_upload_progress: nil)
+                                      on_complete: callOnComplete,
+                                      on_upload_progress: uploadProgress == nil ? nil : callOnUploadProgress)
         let names = request.headers.map { strdup($0.name)! }, values = request.headers.map { strdup($0.value)! }
         defer { (names + values).forEach { free($0) } }
         var headers = zip(names, values).map { gab_header(name: $0, value: $1) }
@@ -444,6 +465,12 @@ private final class Call: @unchecked Sendable {
                     r.header_count = h.count
                     r.timeout = request.timeout
                     r.max_redirects = UInt32(max(0, request.maxRedirects))
+                    if let file = request.bodyFile {
+                        return file.path.withCString { path in
+                            r.body_file = path
+                            return gab_client_start(client, &r, &callbacks)
+                        }
+                    }
                     guard let body = request.body else { return gab_client_start(client, &r, &callbacks) }
                     return body.withUnsafeBytes { b in
                         r.body = b.baseAddress ?? UnsafeRawPointer(bitPattern: 1)
@@ -544,6 +571,10 @@ extension Gabriel.Response {
 
 private func callOnData(_ context: UnsafeMutableRawPointer?, _ data: UnsafeRawPointer?, _ length: Int) {
     call(context).didReceive(UnsafeRawBufferPointer(start: data, count: length))
+}
+
+private func callOnUploadProgress(_ context: UnsafeMutableRawPointer?, _ sent: UInt64, _ total: UInt64) {
+    call(context).uploadProgress?(Int64(sent), Int64(total))
 }
 
 private func callOnComplete(_ context: UnsafeMutableRawPointer?, _ error: gab_error, _ message: UnsafePointer<CChar>?,

@@ -14,6 +14,11 @@ fixes without breaking changes.
 
 ### Added
 
+- Uploads: `Gabriel.upload(_:method:query:body:headers:progress:)` sends a body
+  and reports progress as its bytes go out. The new body `.file(_:contentType:)`
+  sends a file read from disk in pieces, with every verb, so a large video does
+  not need its size in memory. Low level: `Request.bodyFile` and
+  `data(for:uploadProgress:)`. See the article "Downloads and Uploads".
 - C: `gab_request.body_file` sends a file as the body. It is read from disk in
   pieces while it is sent, so a large upload does not need its size in memory.
   `gab_callbacks.on_upload_progress` reports the body bytes sent, for a file or
