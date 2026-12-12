@@ -4,6 +4,13 @@
 # macOS:  PERF_CA=<dir>/certs/ca.pem gabriel-perf local
 # With a LAN IP (a phone on the same Wi-Fi) the server listens on every interface and the
 # certificate also names that IP; the script prints the TEST_RUNNER_ variables for xcodebuild.
+# Phone (a package's tests need a host app there), from Benchmarks/GabrielPerf/Host:
+#   export <the line this script prints>
+#   TEST_RUNNER_PERF_PART=local xcodebuild test -project PerfHost.xcodeproj -scheme PerfHost \
+#     -configuration Release -destination 'platform=iOS,name=<phone>' -allowProvisioningUpdates \
+#     DEVELOPMENT_TEAM=<team> -only-testing:PerfHostTests/GabrielPerfTests/testPerf
+# With another team, also pass PRODUCT_BUNDLE_IDENTIFIER=<your id>.
+# For PERF_PART=remote, start a new shell: the test CA must not be set, or every real server fails.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 dir=$(mkdir -p "${1:?usage: start.sh <dir> [lan-ip]}" && cd "$1" && pwd)
