@@ -19,6 +19,9 @@ fixes without breaking changes.
   sends a file read from disk in pieces, with every verb, so a large video does
   not need its size in memory. Low level: `Request.bodyFile` and
   `data(for:uploadProgress:)`. See the article "Downloads and Uploads".
+- C: `gab_client_reset_connections` closes every connection after the network is
+  gone, so that a request does not wait for its whole timeout on a connection
+  that says nothing. Running requests fail with `GAB_ERR_RECEIVE`.
 - C: `gab_request.body_file` sends a file as the body. It is read from disk in
   pieces while it is sent, so a large upload does not need its size in memory.
   `gab_callbacks.on_upload_progress` reports the body bytes sent, for a file or

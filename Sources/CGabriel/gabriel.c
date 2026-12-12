@@ -3,7 +3,7 @@
  * through libcurl's multi interface (curl_multi_perform + curl_multi_poll).
  * Other threads only touch the client under `lock`: they queue new transfers
  * and cancellation requests, then wake the network thread with
- * curl_multi_wakeup.
+ * curl_multi_wakeup, called with the client's lock held (the multi can be replaced).
  *
  * A WebSocket is one more transfer: curl does the handshake and the framing.
  * Received frames arrive in the write callback (curl_ws_meta tells their type
@@ -149,6 +149,7 @@ struct gab_client {
     ws_socket *sockets;             /* WebSockets that have not completed yet */
     gab_task next_id;
     bool stopping;
+    bool reset_requested;          /* gab_client_reset_connections was called */
     bool detach_on_exit;           /* destroyed from its own network thread */
 
     /* network thread only */
@@ -159,6 +160,7 @@ struct gab_client {
     /* immutable after create */
     char *user_agent, *ca_file, *pin;
     double connect_timeout;
+    long max_connections_per_host;
     double ws_ping_interval;
     gab_http_version http_version;
 };
@@ -1242,6 +1244,31 @@ static void client_free(gab_client *c) {
     free(c);
 }
 
+static CURLM *http_multi(const gab_client *c) {
+    CURLM *m = curl_multi_init();
+    if (m) curl_multi_setopt(m, CURLMOPT_MAX_HOST_CONNECTIONS, c->max_connections_per_host);
+    return m;
+}
+
+/* Fails every running request and WebSocket, then closes every connection by replacing
+ * both multi handles (curl cannot close only its idle connections). Other threads call
+ * curl_multi_wakeup(c->multi) only with the lock held, so the swap is safe. */
+static void reset_connections(gab_client *c) {
+    while (c->running) finish_with_code(c, c->running, GAB_ERR_RECEIVE, 1006, "the network changed");
+    CURLM *fresh = http_multi(c);
+    if (fresh) {
+        pthread_mutex_lock(&c->lock);
+        CURLM *old = c->multi;
+        c->multi = fresh;
+        /* a request queued since this loop took the queue woke the old multi: wake the new one */
+        curl_multi_wakeup(fresh);
+        pthread_mutex_unlock(&c->lock);
+        curl_multi_cleanup(old);
+    }
+    curl_multi_cleanup(c->ws_multi); /* made again for the next WebSocket */
+    c->ws_multi = NULL;
+}
+
 static void *network_main(void *arg) {
     gab_client *c = arg;
     for (;;) {
@@ -1256,7 +1283,11 @@ static void *network_main(void *arg) {
             c->cancel_count = 0;
         }
         bool stopping = c->stopping;
+        bool reset = c->reset_requested && !stopping;
+        c->reset_requested = false;
         pthread_mutex_unlock(&c->lock);
+        /* before the queued requests are added: they go out on the new network */
+        if (reset) reset_connections(c);
 
         /* queued is newest first; add oldest first */
         transfer *ordered = NULL;
@@ -1366,7 +1397,8 @@ gab_client *gab_client_create(const gab_config *config) {
     gab_config cfg = config ? *config : gab_config_default();
     if (cfg.user_agent && !is_field_value(cfg.user_agent)) return NULL;
     gab_client *c = calloc(1, sizeof *c);
-    c->multi = curl_multi_init();
+    c->max_connections_per_host = (long)(cfg.max_connections_per_host ? cfg.max_connections_per_host : 6);
+    c->multi = http_multi(c);
     if (!c->multi) {
         free(c);
         return NULL;
@@ -1380,8 +1412,6 @@ gab_client *gab_client_create(const gab_config *config) {
     c->ws_ping_interval = cfg.ws_ping_interval > 0 ? cfg.ws_ping_interval : 0;
     c->http_version = cfg.http_version == GAB_HTTP_1_1 || cfg.http_version == GAB_HTTP_3 ? cfg.http_version
                                                                                           : GAB_HTTP_AUTOMATIC;
-    curl_multi_setopt(c->multi, CURLMOPT_MAX_HOST_CONNECTIONS,
-                      (long)(cfg.max_connections_per_host ? cfg.max_connections_per_host : 6));
     pthread_mutex_init(&c->lock, NULL);
     if (pthread_create(&c->thread, NULL, network_main, c) != 0) {
         client_free(c);
@@ -1396,12 +1426,12 @@ void gab_client_destroy(gab_client *c) {
     pthread_mutex_lock(&c->lock);
     c->stopping = true;
     c->detach_on_exit = own_thread;
+    if (!own_thread) curl_multi_wakeup(c->multi);
     pthread_mutex_unlock(&c->lock);
     if (own_thread) { /* called from a callback: the thread cleans up after itself */
         pthread_detach(c->thread);
         return;
     }
-    curl_multi_wakeup(c->multi);
     pthread_join(c->thread, NULL);
     client_free(c);
 }
@@ -1474,8 +1504,8 @@ static gab_task enqueue(gab_client *c, transfer *t) {
         c->sockets = t->ws;
     }
     gab_task id = t->id;
-    pthread_mutex_unlock(&c->lock);
     curl_multi_wakeup(c->multi);
+    pthread_mutex_unlock(&c->lock);
     return id;
 }
 
@@ -1526,10 +1556,22 @@ bool gab_client_cancel(gab_client *c, gab_task task) {
             break;
         }
     }
-    if (live) push_id(&c->cancels, &c->cancel_count, &c->cancel_cap, task);
+    if (live) {
+        push_id(&c->cancels, &c->cancel_count, &c->cancel_cap, task);
+        curl_multi_wakeup(c->multi);
+    }
     pthread_mutex_unlock(&c->lock);
-    if (live) curl_multi_wakeup(c->multi);
     return live;
+}
+
+void gab_client_reset_connections(gab_client *c) {
+    if (!c) return;
+    pthread_mutex_lock(&c->lock);
+    if (!c->stopping) {
+        c->reset_requested = true;
+        curl_multi_wakeup(c->multi);
+    }
+    pthread_mutex_unlock(&c->lock);
 }
 
 
@@ -1575,10 +1617,10 @@ static bool ws_enqueue(gab_client *c, gab_task id, ws_frame *f, bool closing) {
     if (ok) {
         frame_push(&w->out, &w->out_tail, f);
         if (closing) ws_mark_closing(w, f->length >= 2 ? (f->data[0] << 8 | f->data[1]) : 0);
+        curl_multi_wakeup(c->multi);
     }
     pthread_mutex_unlock(&c->lock);
-    if (ok) curl_multi_wakeup(c->multi);
-    else free(f);
+    if (!ok) free(f);
     return ok;
 }
 

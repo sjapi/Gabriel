@@ -185,6 +185,15 @@ gab_task gab_client_start(gab_client *client, const gab_request *request, const 
  *  Returns false when the task is unknown or already finished. */
 bool gab_client_cancel(gab_client *client, gab_task task);
 
+/** Call when the network the client's connections use is gone, as when an iPhone leaves
+ *  Wi-Fi for cellular: such a connection often says nothing, so a request on it would
+ *  wait for its whole timeout. Every running request fails with GAB_ERR_RECEIVE and the
+ *  message "the network changed", every WebSocket closes with GAB_ERR_RECEIVE and code
+ *  1006, and every connection is closed. Requests started later, also those started
+ *  just before this call that were not sent yet, open new connections. Thread-safe;
+ *  returns at once, the callbacks follow on the network thread. */
+void gab_client_reset_connections(gab_client *client);
+
 /* ---- WebSockets --------------------------------------------------------- */
 
 /*
