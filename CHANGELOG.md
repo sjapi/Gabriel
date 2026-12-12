@@ -60,10 +60,38 @@ break code that built or worked with 0.2.0.
   `DecodingError` no longer catches it, and a `switch` over `Gabriel.Error.Kind`
   needs the new case.
 - Security: a request to an `https` URL no longer follows a redirect to plain
-  `http`; it fails with `.protocolError` (C: `GAB_ERR_PROTOCOL`). On a redirect,
-  curl drops only `Authorization` and `Cookie` (and only for another origin), so other
-  headers, such as an API key in a custom header, went out unencrypted. Redirects
-  from `http` to `https`, and between `https` URLs, are followed as before.
+  `http`; it fails with `.protocolError` (C: `GAB_ERR_PROTOCOL`). Before, such a
+  redirect sent most of the request's headers, such as an API key in a custom
+  header, unencrypted. Redirects from `http` to `https`, and between `https` URLs,
+  are still followed, with the header rules of the next entry.
+- Security: after a redirect to another origin (another scheme, host or port),
+  the request sends only these of the headers you set: `Accept`,
+  `Accept-Language`, `Content-Language`, `Range`, `If-Range`, `If-None-Match`,
+  `If-Modified-Since`, `If-Match`, `If-Unmodified-Since`, `Last-Event-ID`,
+  `Cache-Control`, and `Content-Type` and `Content-Encoding` while a body is
+  still sent. `Authorization`, `Cookie`, an API key in a custom header such as
+  `X-API-Key`, and every other header are left out. They stay left out on every
+  later redirect of the request, even one back to the first origin. Before, curl
+  kept every header but `Authorization` and `Cookie`, which it dropped when the
+  host, port or scheme changed. A change of scheme counts as another origin: a
+  redirect from `http` to `https` on the same host now drops `X-API-Key` too, so
+  use an `https` base URL. Redirects within the same origin keep every header,
+  and the user agent of the configuration is always sent. A 307 or 308 redirect
+  still sends the body again to the new origin, as browsers do, so a secret in
+  a body goes with it. Gabriel now follows redirects itself instead of letting
+  curl do it; `maxRedirects` (C: `max_redirects`), the redirect count in the
+  metrics, the final URL and a timeout for the whole chain work as before.
+- Redirects now follow the browser rules. Only 301, 302, 303, 307 and 308 are
+  followed; a 300 or 304 with a `Location` is returned instead of followed. 301
+  and 302 turn `POST` into `GET`, and 303 turns every method but `GET` and `HEAD`
+  into `GET`. That `GET` has no body and none of the headers that describe it
+  (`Content-Type`, `Content-Length` and the like). Other redirects (307, 308, and
+  301 or 302 for a method other than `POST`) send the same method and body
+  again. Before, the method stayed the same on every redirect: a `POST` answered
+  with 303 went out again as a `POST` without its body, and a `PUT` answered with
+  301 or 302 lost its body. The body of a redirect is no longer read in full:
+  after 64 KiB Gabriel stops reading it and follows the redirect, and a redirect
+  body that does not decode no longer fails the request.
 - A client makes its WebSocket multi handle only for its first WebSocket, so an
   HTTP-only client uses one fewer curl multi handle and socket pair and does
   not poll it.

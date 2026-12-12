@@ -34,6 +34,7 @@
 #include <time.h>
 
 #define GAB_VERSION "0.2.0"
+#define REDIRECT_BODY_MAX (64u << 10) /* a longer redirect body is cut off: its request is followed at once */
 #define WS_MAX_MESSAGE (16u << 20)    /* larger messages close the socket with 1009 */
 #define WS_CLOSE_TIMEOUT 2.0          /* seconds to wait for the server's CLOSE */
 #define WS_FRAGMENT (64u << 10)       /* messages are sent in frames of this size, so that
@@ -92,7 +93,8 @@ typedef struct transfer {
     struct transfer *next;
     gab_task id;
     CURL *easy;
-    struct curl_slist *request_headers;
+    struct curl_slist *request_headers; /* as the caller set them */
+    struct curl_slist *hop_headers; /* in use after a redirect that left some of them out */
     char *method, *url;
     void *body;
     size_t body_length;
@@ -100,6 +102,17 @@ typedef struct transfer {
     double timeout;
     uint32_t max_redirects;
     gab_callbacks callbacks;
+
+    /* redirects, which Gabriel follows itself (see follow_redirect) */
+    double started;                 /* monotonic seconds when the first request was added */
+    uint32_t redirects;             /* followed so far */
+    bool redirecting;               /* the latest response head is a redirect to follow */
+    size_t redirect_body;           /* bytes of its body dropped so far */
+    bool in_head;                   /* between a status line and the blank line after it (not trailers) */
+    bool https_only;                /* the first request was https: never follow to http */
+    bool cross_origin;              /* a redirect left the first request's origin */
+    bool body_dropped;              /* a redirect changed the method to GET */
+    double hop_times[5];            /* earlier requests' name lookup, connect, TLS, first byte, total */
 
     gab_header *headers;            /* of the latest response head */
     size_t header_count, header_cap;
@@ -331,6 +344,7 @@ static void transfer_free(transfer *t) {
         free(t->ws);
     }
     curl_slist_free_all(t->request_headers);
+    curl_slist_free_all(t->hop_headers);
     clear_headers(t);
     free(t->headers);
     free(t->method);
@@ -391,6 +405,19 @@ static size_t on_header(char *line, size_t size, size_t count, void *user) {
     size_t len = size * count;
     if (len >= 5 && !strncmp(line, "HTTP/", 5)) { /* a new response head starts (redirect, 100-continue) */
         clear_headers(t);
+        t->in_head = true;
+        return len;
+    }
+    if (!t->ws && (line[0] == '\r' || line[0] == '\n')) { /* end of a response head, or of trailers */
+        if (!t->in_head) return len; /* trailers come after the body: they decide nothing */
+        t->in_head = false;
+        long status = 0;
+        curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &status);
+        /* the redirects browsers follow (Fetch); 300 and 304 go to the caller. curl works out
+           where it would go (CURLINFO_REDIRECT_URL) only once the transfer is done */
+        t->redirecting = t->max_redirects > 0 && (status == 301 || status == 302 || status == 303 || status == 307 ||
+                                                  status == 308) && header_has(t, "Location", "");
+        t->redirect_body = 0;
         return len;
     }
     if (t->ws && !t->ws->open && (line[0] == '\r' || line[0] == '\n')) { /* end of a response head */
@@ -422,6 +449,10 @@ static size_t on_header(char *line, size_t size, size_t count, void *user) {
 static size_t on_body(char *data, size_t size, size_t count, void *user) {
     transfer *t = user;
     size_t len = size * count;
+    if (t->redirecting) { /* the body of a redirect is never delivered, nor read in full */
+        t->redirect_body += len;
+        return t->redirect_body > REDIRECT_BODY_MAX ? CURL_WRITEFUNC_ERROR : len;
+    }
     deliver_response(t);
     t->bytes_received += len;
     if (t->callbacks.on_data && len) t->callbacks.on_data(t->callbacks.context, data, len);
@@ -762,6 +793,23 @@ static int on_debug(CURL *easy, curl_infotype type, char *data, size_t size, voi
     return 0;
 }
 
+/* Whether t's request sends a body (POST always does, maybe an empty one). */
+static bool sends_body(const transfer *t) { return t->has_body || !strcmp(t->method, "POST"); }
+
+/* Sets the method and the body of t's next request. */
+static void set_method(transfer *t) {
+    CURL *e = t->easy;
+    if (!strcmp(t->method, "HEAD")) {
+        curl_easy_setopt(e, CURLOPT_NOBODY, 1L);
+    } else if (strcmp(t->method, "GET") || t->has_body) {
+        curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, t->method);
+    }
+    if (sends_body(t)) {
+        curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)t->body_length);
+        curl_easy_setopt(e, CURLOPT_POSTFIELDS, t->body ? t->body : "");
+    }
+}
+
 static void configure(gab_client *c, transfer *t) {
     CURL *e = t->easy = curl_easy_init();
     curl_easy_setopt(e, CURLOPT_PRIVATE, t);
@@ -793,11 +841,9 @@ static void configure(gab_client *c, transfer *t) {
         return;
     }
 
+    /* no CURLOPT_FOLLOWLOCATION: curl would send every custom header, an API key say,
+     * to whatever origin a server redirects to. follow_redirect does it instead. */
     curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "http,https");
-    /* a request that started on https never follows a redirect to plain http: headers
-     * curl keeps on a redirect (all but Authorization and Cookie, which it drops for
-     * another origin), such as an API key, would go out unencrypted */
-    curl_easy_setopt(e, CURLOPT_REDIR_PROTOCOLS_STR, strncasecmp(t->url, "https:", 6) ? "http,https" : "https");
     curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_body);
     curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, ""); /* every decoder built in */
     if (c->http_version == GAB_HTTP_1_1) {
@@ -818,20 +864,9 @@ static void configure(gab_client *c, transfer *t) {
         curl_easy_setopt(e, CURLOPT_PIPEWAIT, 1L);
     }
     if (t->timeout > 0) curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, (long)(t->timeout * 1000));
-    if (t->max_redirects > 0) {
-        curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 1L);
-        curl_easy_setopt(e, CURLOPT_MAXREDIRS, (long)t->max_redirects);
-    }
-
-    if (!strcmp(t->method, "HEAD")) {
-        curl_easy_setopt(e, CURLOPT_NOBODY, 1L);
-    } else if (strcmp(t->method, "GET") || t->has_body) {
-        curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, t->method);
-    }
-    if (t->has_body || !strcmp(t->method, "POST")) {
-        curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)t->body_length);
-        curl_easy_setopt(e, CURLOPT_POSTFIELDS, t->body ? t->body : "");
-    }
+    t->started = now_seconds();
+    t->https_only = !strncasecmp(t->url, "https:", 6);
+    set_method(t);
 }
 
 /* Completes a transfer: on_complete (on_close for a WebSocket, with code) runs
@@ -841,18 +876,18 @@ static void finish_with_code(gab_client *c, transfer *t, gab_error error, int co
     gab_metrics m;
     memset(&m, 0, sizeof m);
     if (t->easy) {
-        long connects = 0, redirects = 0;
+        long connects = 0;
         curl_off_t sent = 0;
-        m.name_lookup = seconds(t->easy, CURLINFO_NAMELOOKUP_TIME_T);
-        m.connect = seconds(t->easy, CURLINFO_CONNECT_TIME_T);
-        m.tls_handshake = seconds(t->easy, CURLINFO_APPCONNECT_TIME_T);
-        m.first_byte = seconds(t->easy, CURLINFO_STARTTRANSFER_TIME_T);
-        m.total = seconds(t->easy, CURLINFO_TOTAL_TIME_T);
+        /* as curl reports them when it follows redirects: each the sum over the requests of the chain */
+        m.name_lookup = t->hop_times[0] + seconds(t->easy, CURLINFO_NAMELOOKUP_TIME_T);
+        m.connect = t->hop_times[1] + seconds(t->easy, CURLINFO_CONNECT_TIME_T);
+        m.tls_handshake = t->hop_times[2] + seconds(t->easy, CURLINFO_APPCONNECT_TIME_T);
+        m.first_byte = t->hop_times[3] + seconds(t->easy, CURLINFO_STARTTRANSFER_TIME_T);
+        m.total = t->hop_times[4] + seconds(t->easy, CURLINFO_TOTAL_TIME_T);
         curl_easy_getinfo(t->easy, CURLINFO_SIZE_UPLOAD_T, &sent);
-        curl_easy_getinfo(t->easy, CURLINFO_REDIRECT_COUNT, &redirects);
         curl_easy_getinfo(t->easy, CURLINFO_NUM_CONNECTS, &connects);
         m.bytes_sent = (uint64_t)sent;
-        m.redirects = (uint32_t)redirects;
+        m.redirects = t->redirects;
         m.reused_connection = error == GAB_OK && connects == 0;
         curl_multi_remove_handle(t->ws ? c->ws_multi : c->multi, t->easy);
     }
@@ -996,6 +1031,144 @@ static bool retry_on_new_connection(gab_client *c, transfer *t, CURLcode result)
     return curl_multi_add_handle(c->multi, t->easy) == CURLM_OK;
 }
 
+/* Whether two absolute URLs have the same origin (RFC 6454): scheme, host and port,
+ * the scheme's default port filled in, compared ignoring case. */
+static bool same_origin(const char *a, const char *b) {
+    static const CURLUPart parts[] = {CURLUPART_SCHEME, CURLUPART_HOST, CURLUPART_PORT};
+    CURLU *ua = curl_url(), *ub = curl_url();
+    bool same = curl_url_set(ua, CURLUPART_URL, a, 0) == CURLUE_OK && curl_url_set(ub, CURLUPART_URL, b, 0) == CURLUE_OK;
+    for (size_t i = 0; same && i < sizeof parts / sizeof *parts; i++) {
+        char *pa = NULL, *pb = NULL;
+        unsigned flags = parts[i] == CURLUPART_PORT ? CURLU_DEFAULT_PORT : 0;
+        same = curl_url_get(ua, parts[i], &pa, flags) == CURLUE_OK && curl_url_get(ub, parts[i], &pb, flags) == CURLUE_OK &&
+               !strcasecmp(pa, pb);
+        curl_free(pa);
+        curl_free(pb);
+    }
+    curl_url_cleanup(ua);
+    curl_url_cleanup(ub);
+    return same;
+}
+
+/* Whether a curl header line ("Name: value", "Name;" or "Name:") has one of the names. */
+static bool header_named(const char *line, const char *const *names, size_t count) {
+    size_t n = strcspn(line, ":;");
+    for (size_t i = 0; i < count; i++)
+        if (strlen(names[i]) == n && !strncasecmp(line, names[i], n)) return true;
+    return false;
+}
+
+/* The caller's headers that a request after a redirect still sends. Once the method became
+ * GET, none that describes the body. Once the chain left the first request's origin, only
+ * content negotiation, range, conditional and cache headers, plus Content-Type and
+ * Content-Encoding while a body is sent: credentials and API keys stay with the origin the
+ * caller named. curl adds User-Agent from the client's config on its own. */
+static struct curl_slist *redirect_headers(const transfer *t) {
+    static const char *const body_headers[] = {"Content-Type", "Content-Encoding", "Content-Language",
+                                               "Content-Location", "Content-Length", "Transfer-Encoding"};
+    /* the last two only while a body is sent */
+    static const char *const safe[] = {"Accept", "Accept-Language", "Content-Language", "Range", "If-Range",
+                                       "If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since",
+                                       "Last-Event-ID", "Cache-Control", "Content-Type", "Content-Encoding"};
+    size_t safe_count = sizeof safe / sizeof *safe - (sends_body(t) ? 0 : 2);
+    struct curl_slist *list = NULL;
+    for (const struct curl_slist *h = t->request_headers; h; h = h->next) {
+        if (t->body_dropped && header_named(h->data, body_headers, sizeof body_headers / sizeof *body_headers)) continue;
+        if (t->cross_origin && !header_named(h->data, safe, safe_count)) continue;
+        list = curl_slist_append(list, h->data);
+    }
+    return list;
+}
+
+/* The absolute URL the latest response's Location points to, to be freed, or NULL when it is
+ * not a valid http or https URL. Resolved as curl does when it follows a redirect itself;
+ * CURLINFO_REDIRECT_URL is not used, because curl leaves it unset when the transfer ended
+ * on a redirect body cut off or not decoded. */
+static char *redirect_target(const transfer *t) {
+    const char *location = NULL;
+    for (size_t i = 0; i < t->header_count && !location; i++)
+        if (!strcasecmp(t->headers[i].name, "Location")) location = t->headers[i].value;
+    if (!location) return NULL;
+    CURLU *u = curl_url();
+    char *full = NULL, *result = NULL;
+    if (curl_url_set(u, CURLUPART_URL, t->url, 0) == CURLUE_OK &&
+        curl_url_set(u, CURLUPART_URL, location, CURLU_URLENCODE | CURLU_ALLOW_SPACE) == CURLUE_OK &&
+        /* a relative Location keeps the base's user and password: never pass them on (as curl) */
+        curl_url_set(u, CURLUPART_USER, NULL, 0) == CURLUE_OK && curl_url_set(u, CURLUPART_PASSWORD, NULL, 0) == CURLUE_OK &&
+        curl_url_get(u, CURLUPART_URL, &full, 0) == CURLUE_OK)
+        result = checked_url(full, false);
+    curl_free(full);
+    curl_url_cleanup(u);
+    return result;
+}
+
+/* Follows the redirect t just received (t->redirecting, its body read and dropped): sends the
+ * request again to the new URL on the same easy handle, or finishes t. curl does not follow
+ * redirects itself (no CURLOPT_FOLLOWLOCATION), because it would send every custom header to
+ * any origin. Method and body follow the browser rules (Fetch, "HTTP-redirect fetch"): 301
+ * and 302 turn POST into GET, 303 turns every method but GET and HEAD into GET, both without
+ * the body; every other redirect sends the same method and body again. */
+static void follow_redirect(gab_client *c, transfer *t) {
+    CURL *e = t->easy;
+    char message[96];
+    long status = 0;
+    curl_easy_getinfo(e, CURLINFO_RESPONSE_CODE, &status);
+    if (t->redirects >= t->max_redirects) {
+        snprintf(message, sizeof message, "Maximum (%u) redirects followed", t->max_redirects);
+        finish(c, t, GAB_ERR_TOO_MANY_REDIRECTS, message);
+        return;
+    }
+    char *url = redirect_target(t);
+    if (!url || (t->https_only && strncasecmp(url, "https:", 6))) {
+        /* from https never to http, not even to the same host: the request would go out unencrypted */
+        const char *problem = url ? "redirect from https to http refused" : "redirect to a URL that is not valid http or https";
+        free(url);
+        finish(c, t, GAB_ERR_PROTOCOL, problem);
+        return;
+    }
+    double left = t->timeout > 0 ? t->timeout - (now_seconds() - t->started) : 0;
+    if (t->timeout > 0 && left <= 0) {
+        free(url);
+        snprintf(message, sizeof message, "Operation timed out after %.0f milliseconds with redirects", t->timeout * 1000);
+        finish(c, t, GAB_ERR_TIMEOUT, message);
+        return;
+    }
+
+    static const CURLINFO times[] = {CURLINFO_NAMELOOKUP_TIME_T, CURLINFO_CONNECT_TIME_T, CURLINFO_APPCONNECT_TIME_T,
+                                     CURLINFO_STARTTRANSFER_TIME_T, CURLINFO_TOTAL_TIME_T};
+    for (size_t i = 0; i < 5; i++) t->hop_times[i] += seconds(e, times[i]);
+    t->redirects++;
+    if (!same_origin(t->url, url)) t->cross_origin = true; /* and stays so, also back on the first origin */
+    bool to_get = ((status == 301 || status == 302) && !strcmp(t->method, "POST")) ||
+                  (status == 303 && strcmp(t->method, "GET") && strcmp(t->method, "HEAD"));
+
+    curl_multi_remove_handle(c->multi, e);
+    free(t->url);
+    t->url = url;
+    curl_easy_setopt(e, CURLOPT_URL, url);
+    if (to_get) {
+        free(t->method);
+        t->method = strdup("GET");
+        t->has_body = false; /* t->body stays allocated until t is freed */
+        t->body_dropped = true;
+        curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, NULL);
+        curl_easy_setopt(e, CURLOPT_POSTFIELDS, NULL);
+        curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)-1);
+        curl_easy_setopt(e, CURLOPT_HTTPGET, 1L);
+    }
+    if (t->cross_origin || t->body_dropped) {
+        struct curl_slist *list = redirect_headers(t);
+        curl_easy_setopt(e, CURLOPT_HTTPHEADER, list);
+        curl_slist_free_all(t->hop_headers);
+        t->hop_headers = list;
+    }
+    if (t->timeout > 0) curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, left * 1000 < 1 ? 1L : (long)(left * 1000));
+    t->redirecting = false;
+    t->error[0] = '\0';
+    clear_headers(t);
+    if (curl_multi_add_handle(c->multi, e) != CURLM_OK) finish(c, t, GAB_ERR_INTERNAL, "could not add transfer");
+}
+
 static transfer *find_running(gab_client *c, gab_task id) {
     for (transfer *t = c->running; t; t = t->next)
         if (t->id == id) return t;
@@ -1075,6 +1248,10 @@ static void *network_main(void *arg) {
                 CURLcode result = msg->data.result;
                 if (t->ws) {
                     ws_complete(c, t, result);
+                } else if (t->redirecting && (result == CURLE_OK || result == CURLE_WRITE_ERROR ||
+                                              result == CURLE_BAD_CONTENT_ENCODING)) {
+                    /* a redirect body cut off by on_body, or that does not decode, does not matter */
+                    follow_redirect(c, t);
                 } else if (retry_on_new_connection(c, t, result)) {
                     continue;
                 } else {

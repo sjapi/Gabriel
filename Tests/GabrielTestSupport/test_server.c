@@ -285,6 +285,42 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
         snprintf(loc, sizeof loc, "Location: %s\r\n", path + 13);
         return respond(c, 302, loc, NULL, 0, head, false);
     }
+    if (sscanf(path, "/redirect-code/%d?", &arg) == 1 && arg >= 300 && arg < 400 && strchr(path, '?')) {
+        char loc[600]; /* <code> to the URL after "?" */
+        snprintf(loc, sizeof loc, "Location: %s\r\n", strchr(path, '?') + 1);
+        if (arg == 304) return respond(c, arg, loc, NULL, 0, true, false);
+        return respond(c, arg, loc, "moved", 5, head, false);
+    }
+    if (!strcmp(path, "/trailer-location")) { /* 301 without Location, but a Location trailer */
+        const char *r = "HTTP/1.1 301 Moved\r\nTransfer-Encoding: chunked\r\nTrailer: Location\r\n\r\n"
+                        "5\r\nmoved\r\n0\r\nLocation: /get\r\n\r\n";
+        return conn_write(c, r, strlen(r));
+    }
+    if (!strncmp(path, "/redirect-gzip?", 15)) { /* 302 whose gzip body does not decode */
+        char extra[640];
+        snprintf(extra, sizeof extra, "Location: %s\r\nContent-Encoding: gzip\r\n", path + 15);
+        return respond(c, 302, extra, "not gzip at all", 15, head, false);
+    }
+    if (!strncmp(path, "/redirect-endless?", 18)) { /* 302 with a body that never ends, then close */
+        char h[700], piece[16384];
+        snprintf(h, sizeof h, "HTTP/1.1 302 Found\r\nLocation: %s\r\nConnection: close\r\n\r\n", path + 18);
+        memset(piece, 'x', sizeof piece);
+        bool ok = conn_write(c, h, strlen(h));
+        while (ok && !head) ok = conn_write(c, piece, sizeof piece) && sleep_ms(c->server, 1);
+        return false;
+    }
+    if (!strcmp(path, "/request")) { /* method, header lines, blank line, body */
+        size_t ml = strlen(method), hl = strlen(headers);
+        char *out = malloc(ml + 2 + hl + 2 + body_len);
+        memcpy(out, method, ml);
+        memcpy(out + ml, "\r\n", 2);
+        memcpy(out + ml + 2, headers, hl);
+        memcpy(out + ml + 2 + hl, "\r\n", 2);
+        if (body_len) memcpy(out + ml + 4 + hl, body, body_len);
+        bool ok = respond(c, 200, NULL, out, ml + 4 + hl + body_len, head, false);
+        free(out);
+        return ok;
+    }
     if (sscanf(path, "/redirect/%d", &arg) == 1) {
         char loc[128];
         if (arg > 1) snprintf(loc, sizeof loc, "Location: /redirect/%d\r\n", arg - 1);
@@ -318,6 +354,12 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
     }
     if (sscanf(path, "/delay/%d", &arg) == 1) {
         if (!sleep_ms(c->server, arg)) return false;
+        const char *to = strchr(path, '?');
+        if (to) { /* then a 302 to the URL after "?" */
+            char loc[600];
+            snprintf(loc, sizeof loc, "Location: %s\r\n", to + 1);
+            return respond(c, 302, loc, NULL, 0, head, false);
+        }
         return respond_text(c, 200, "ok", head);
     }
     if (sscanf(path, "/stream/%d", &arg) == 1) {

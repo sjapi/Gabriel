@@ -10,8 +10,13 @@
  *   /status/<code>     responds with <code>
  *   /redirect/<n>      302 to /redirect/<n-1>, finally to /get
  *   /redirect-to?<url> 302 to <url>
+ *   /redirect-code/<code>?<url>  <code> (300-399) to <url>, body "moved" (none for 304)
+ *   /trailer-location  301 without Location, body "moved", then a trailer "Location: /get"
+ *   /redirect-gzip?<url>     302 to <url> with Content-Encoding: gzip and a body that is not gzip
+ *   /redirect-endless?<url>  302 to <url> with a body that never ends (HTTP/1.1, until the client closes)
+ *   /request           body is the method, the request header lines, a blank line and the body
  *   /bytes/<n>         n bytes, byte i = (i * 31) % 251
- *   /delay/<ms>        waits, then "ok"
+ *   /delay/<ms>        waits, then "ok"; /delay/<ms>?<url> waits, then 302 to <url>
  *   /barrier/<n>       waits until n requests are in /barrier at once, then "ok"; 504 after 20 s
  *   /hang              never answers (until the server stops)
  *   /stream/<n>        chunked: n chunks "chunk-<i>\n", 30 ms apart

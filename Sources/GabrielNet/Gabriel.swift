@@ -228,9 +228,24 @@ extension Gabriel {
         public var body: Data?
         /// Whole transfer, seconds; 0 means no limit.
         public var timeout: TimeInterval = 60
-        /// 0 returns redirects instead of following them. A request to an `https` URL
-        /// never follows a redirect to `http`: it throws `.protocolError`, so that its
-        /// headers are not sent unencrypted.
+        /// 0 returns redirects instead of following them. Gabriel follows 301, 302, 303,
+        /// 307 and 308; other responses, 300 and 304 too, are returned.
+        ///
+        /// After a redirect to another origin (scheme, host or port), only these of the
+        /// request headers are sent: `Accept`, `Accept-Language`, `Content-Language`,
+        /// `Range`, `If-Range`, `If-None-Match`, `If-Modified-Since`, `If-Match`,
+        /// `If-Unmodified-Since`, `Last-Event-ID`, `Cache-Control`, and `Content-Type` and
+        /// `Content-Encoding` while a body is sent. This also holds for every later
+        /// redirect, even one back to the first origin. So `Authorization`, cookies and
+        /// API keys never reach a server you did not name. A change of scheme counts:
+        /// a redirect from `http` to `https` on the same host drops them too, so use an
+        /// `https` URL from the start. The user agent of the configuration is still sent.
+        ///
+        /// 301 and 302 turn `POST` into `GET`, and 303 every method but `GET` and `HEAD`,
+        /// without the body. Other redirects send the same method and body again, also to
+        /// another origin, as browsers do: a secret in the body goes with it.
+        /// A request to an `https` URL never follows a redirect to `http`: it throws
+        /// `.protocolError`, so that it is not sent unencrypted.
         public var maxRedirects: Int = 10
 
         /// Creates a request with a 60 s timeout that follows up to 10 redirects.

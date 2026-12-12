@@ -112,9 +112,20 @@ typedef struct gab_request {
     const void *body;                /**< request body or NULL; copied when the request starts */
     size_t body_length;              /**< body size in bytes */
     double timeout;                  /**< whole transfer, seconds; 0: no limit */
-    uint32_t max_redirects;          /**< 0: redirects are returned, not followed. A request to an
-                                          https URL never follows one to http: it fails with
-                                          GAB_ERR_PROTOCOL */
+    uint32_t max_redirects;          /**< 0: redirects are returned, not followed. Followed are 301, 302,
+                                          303, 307 and 308; others, 300 and 304 too, are returned.
+                                          After a redirect to another origin (scheme, host or port; so
+                                          also http to https on the same host), of the request's headers
+                                          only Accept, Accept-Language, Content-Language, Range, If-Range,
+                                          If-None-Match, If-Modified-Since, If-Match, If-Unmodified-Since,
+                                          Last-Event-ID, Cache-Control and, while a body is sent,
+                                          Content-Type and Content-Encoding are sent, also on every later
+                                          redirect, even back to the first origin; the config's
+                                          user_agent is still sent. 301 and 302 turn POST into GET, and
+                                          303 every method but GET and HEAD, without the body and its
+                                          Content-* headers; other redirects send the method and the body
+                                          again, also to another origin. A request to an https URL never
+                                          follows one to http: it fails with GAB_ERR_PROTOCOL */
 } gab_request;
 
 /** A request with no body, a 60 s timeout and up to 10 redirects. */
