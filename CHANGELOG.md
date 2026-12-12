@@ -12,6 +12,13 @@ fixes without breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- C: `gab_request.body_file` sends a file as the body. It is read from disk in
+  pieces while it is sent, so a large upload does not need its size in memory.
+  `gab_callbacks.on_upload_progress` reports the body bytes sent, for a file or
+  a body in memory.
+
 ## [0.3.0] - 2026-12-13
 
 This release is 0.3.0, not 0.2.1: the changes below under "Changed" can

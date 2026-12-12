@@ -30,7 +30,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <time.h>
 
 #define GAB_VERSION "0.3.0"
@@ -99,6 +103,10 @@ typedef struct transfer {
     void *body;
     size_t body_length;
     bool has_body;
+    bool has_file;                  /* the body is read from body_fd instead of body */
+    int body_fd;
+    curl_off_t file_offset;         /* where the next read of body_fd starts */
+    curl_off_t progress_sent;       /* body bytes last reported to on_upload_progress */
     double timeout;
     uint32_t max_redirects;
     gab_callbacks callbacks;
@@ -350,6 +358,7 @@ static void transfer_free(transfer *t) {
     free(t->method);
     free(t->url);
     free(t->body);
+    if (t->has_file) close(t->body_fd);
     free(t);
 }
 
@@ -796,6 +805,33 @@ static int on_debug(CURL *easy, curl_infotype type, char *data, size_t size, voi
 /* Whether t's request sends a body (POST always does, maybe an empty one). */
 static bool sends_body(const transfer *t) { return t->has_body || !strcmp(t->method, "POST"); }
 
+static size_t file_read(char *buf, size_t size, size_t count, void *user) {
+    transfer *t = user;
+    ssize_t n;
+    do n = pread(t->body_fd, buf, size * count, (off_t)t->file_offset);
+    while (n < 0 && errno == EINTR);
+    if (n < 0) return CURL_READFUNC_ABORT;
+    t->file_offset += n;
+    return (size_t)n;
+}
+
+static int file_seek(void *user, curl_off_t offset, int origin) {
+    transfer *t = user;
+    if (origin != SEEK_SET || offset < 0) return CURL_SEEKFUNC_CANTSEEK;
+    t->file_offset = offset;
+    return CURL_SEEKFUNC_OK;
+}
+
+static int on_progress(void *user, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
+    (void)dltotal, (void)dlnow, (void)ultotal;
+    transfer *t = user;
+    if (t->has_body && ulnow > t->progress_sent) {
+        t->progress_sent = ulnow;
+        t->callbacks.on_upload_progress(t->callbacks.context, (uint64_t)ulnow, (uint64_t)t->body_length);
+    }
+    return 0;
+}
+
 /* Sets the method and the body of t's next request. */
 static void set_method(transfer *t) {
     CURL *e = t->easy;
@@ -804,9 +840,21 @@ static void set_method(transfer *t) {
     } else if (strcmp(t->method, "GET") || t->has_body) {
         curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, t->method);
     }
-    if (sends_body(t)) {
+    if (t->has_file) { /* POST from the read callback: no POSTFIELDS */
+        curl_easy_setopt(e, CURLOPT_POST, 1L);
+        curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)t->body_length);
+        curl_easy_setopt(e, CURLOPT_READFUNCTION, file_read);
+        curl_easy_setopt(e, CURLOPT_READDATA, t);
+        curl_easy_setopt(e, CURLOPT_SEEKFUNCTION, file_seek);
+        curl_easy_setopt(e, CURLOPT_SEEKDATA, t);
+    } else if (sends_body(t)) {
         curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)t->body_length);
         curl_easy_setopt(e, CURLOPT_POSTFIELDS, t->body ? t->body : "");
+    }
+    if (t->callbacks.on_upload_progress) {
+        curl_easy_setopt(e, CURLOPT_XFERINFOFUNCTION, on_progress);
+        curl_easy_setopt(e, CURLOPT_XFERINFODATA, t);
+        curl_easy_setopt(e, CURLOPT_NOPROGRESS, 0L);
     }
 }
 
@@ -1025,6 +1073,8 @@ static bool retry_on_new_connection(gab_client *c, transfer *t, CURLcode result)
     curl_easy_getinfo(t->easy, CURLINFO_HEADER_SIZE, &header_bytes);
     if (connects != 0 || header_bytes != 0 || t->bytes_received || t->response_delivered) return false;
     t->retried = true;
+    t->file_offset = 0;
+    t->progress_sent = 0;
     clear_headers(t);
     t->error[0] = '\0';
     curl_multi_remove_handle(c->multi, t->easy);
@@ -1156,6 +1206,8 @@ static void follow_redirect(gab_client *c, transfer *t) {
         curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)-1);
         curl_easy_setopt(e, CURLOPT_HTTPGET, 1L);
     }
+    t->file_offset = 0; /* a body sent again is sent from its start */
+    t->progress_sent = 0;
     if (t->cross_origin || t->body_dropped) {
         struct curl_slist *list = redirect_headers(t);
         curl_easy_setopt(e, CURLOPT_HTTPHEADER, list);
@@ -1439,7 +1491,18 @@ gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_c
     t->timeout = request->timeout;
     t->max_redirects = request->max_redirects;
     t->callbacks = *callbacks;
-    if (request->body) {
+    if (request->body_file) {
+        struct stat st;
+        int fd = request->body ? -1 : open(request->body_file, O_RDONLY | O_CLOEXEC);
+        if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (uintmax_t)st.st_size > SIZE_MAX) {
+            if (fd >= 0) close(fd);
+            transfer_free(t);
+            return 0;
+        }
+        t->has_body = t->has_file = true;
+        t->body_fd = fd;
+        t->body_length = (size_t)st.st_size;
+    } else if (request->body) {
         t->has_body = true;
         t->body_length = request->body_length;
         t->body = malloc(request->body_length ? request->body_length : 1);
@@ -1473,7 +1536,7 @@ bool gab_client_cancel(gab_client *c, gab_task task) {
 /* ---- WebSockets ----------------------------------------------------------------- */
 
 gab_task gab_ws_open(gab_client *c, const gab_request *request, const gab_ws_callbacks *callbacks) {
-    if (!c || !request || !callbacks || !headers_valid(request)) return 0;
+    if (!c || !request || !callbacks || request->body_file || !headers_valid(request)) return 0;
     char *url = checked_url(request->url, true);
     if (!url) return 0;
     transfer *t = calloc(1, sizeof *t);

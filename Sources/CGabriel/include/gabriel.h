@@ -111,6 +111,13 @@ typedef struct gab_request {
     size_t header_count;             /**< number of headers */
     const void *body;                /**< request body or NULL; copied when the request starts */
     size_t body_length;              /**< body size in bytes */
+    const char *body_file;           /**< path of a regular file to send as the body in place of body, or
+                                          NULL. It is opened when the request starts (gab_client_start
+                                          returns 0 when it cannot be, or when body is set too), and read
+                                          in pieces while it is sent, so it is never held in memory. Its
+                                          size is taken then: the file must not change while it is sent.
+                                          Sent again from its start after a redirect that keeps the body.
+                                          gab_ws_open refuses it */
     double timeout;                  /**< whole transfer, seconds; 0: no limit */
     uint32_t max_redirects;          /**< 0: redirects are returned, not followed. Followed are 301, 302,
                                           303, 307 and 308; others, 300 and 304 too, are returned.
@@ -162,6 +169,9 @@ typedef struct gab_callbacks {
     void (*on_data)(void *context, const void *data, size_t length);
     /** Always called exactly once, last. message is a readable detail or "". */
     void (*on_complete)(void *context, gab_error error, const char *message, const gab_metrics *metrics);
+    /** Optional, NULL: none. Body bytes sent so far, of total, each time more are sent; at the
+     *  end sent is total. A redirect that sends the body again starts again from 0. */
+    void (*on_upload_progress)(void *context, uint64_t sent, uint64_t total);
 } gab_callbacks;
 
 /** Starts a request. Returns 0 without calling any callback when the client,
