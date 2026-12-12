@@ -61,7 +61,7 @@ func resetOnceOnTheWire(_ server: Server, _ api: Gabriel) {
         let response = try await api.get("delay/2000")
         #expect(response.isSuccess)
         #expect(server.connections == 2)
-        #expect(Date().timeIntervalSince(start) < 8)
+        #expect(Date().timeIntervalSince(start) < 30)   // the timeout is 60 s; a busy CI machine took 8.4 s
     }
 
     @Test func aPOSTInFlightWhenTheNetworkIsGoneThrowsReceive() async throws {
