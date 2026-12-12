@@ -42,13 +42,21 @@ no-legacy no-deprecated no-quic
 "
 
 command -v cmake >/dev/null || { echo "cmake is required: brew install cmake" >&2; exit 1; }
+# each source must be at its pin in deps.lock: a submodule left at an older commit
+# (git pull does not move it, as .gitmodules sets update = none) would be built as is
 for lib in curl openssl nghttp2 ngtcp2 nghttp3; do
-    [ -n "$(ls -A "$ROOT/Vendor/$lib" 2>/dev/null)" ] ||
+    pin=$(awk -v l="$lib" '$1 == l {print $3}' "$ROOT/deps.lock")
+    [ "$(git -C "$ROOT/Vendor/$lib" rev-parse HEAD 2>/dev/null)" = "$pin" ] ||
         git -C "$ROOT" submodule update --init --checkout --depth 1 "Vendor/$lib"
+    [ "$(git -C "$ROOT/Vendor/$lib" rev-parse HEAD 2>/dev/null)" = "$pin" ] ||
+        { echo "Vendor/$lib is not at its pin $pin in deps.lock" >&2; exit 1; }
 done
-# nghttp3 compiles its own submodule (the structured field parser)
-[ -f "$ROOT/Vendor/nghttp3/lib/sfparse/sfparse.c" ] ||
-    git -C "$ROOT/Vendor/nghttp3" submodule update --init --depth 1 lib/sfparse
+# nghttp3 compiles its own submodule (the structured field parser), at the commit nghttp3 records
+pin=$(git -C "$ROOT/Vendor/nghttp3" rev-parse HEAD:lib/sfparse)
+[ "$(git -C "$ROOT/Vendor/nghttp3/lib/sfparse" rev-parse HEAD 2>/dev/null)" = "$pin" ] ||
+    git -C "$ROOT/Vendor/nghttp3" submodule update --init --checkout --depth 1 lib/sfparse
+[ "$(git -C "$ROOT/Vendor/nghttp3/lib/sfparse" rev-parse HEAD 2>/dev/null)" = "$pin" ] ||
+    { echo "Vendor/nghttp3/lib/sfparse is not at the commit nghttp3 records, $pin" >&2; exit 1; }
 
 # Each build below is skipped when its result exists, so .build-deps from other pins or
 # another version of this script would be reused as is (a curl without HTTP/3, say).

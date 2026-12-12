@@ -12,8 +12,11 @@ fixes without breaking changes.
 
 ## [Unreleased]
 
-The next release is 0.3.0, not 0.2.1: the changes below under "Changed" can
-break code that built or worked with 0.2.0.
+## [0.3.0] - 2026-12-13
+
+This release is 0.3.0, not 0.2.1: the changes below under "Changed" can
+break code that built or worked with 0.2.0. It also fixes security problems
+in 0.2.0 (header injection and headers sent on redirects), so update.
 
 ### Added
 
@@ -105,6 +108,23 @@ break code that built or worked with 0.2.0.
 
 - A body from `Gabriel.stream(for:)` no longer fails with `CancellationError` when
   nothing else keeps the client alive: the stream now holds the client until it ends.
+- With `.http3`, a request that meets a connection the server has just closed is
+  sent again on a new connection instead of failing with a send error.
+
+### Security
+
+- Header injection through header values, names, methods, the user agent and
+  multipart names, headers sent unencrypted after a redirect from `https` to
+  `http`, and headers sent to another origin after a redirect: see the first
+  entries and the entries marked "Security" under Changed. 0.2.0 and earlier
+  have these problems.
+
+### Known issues
+
+- Still with curl 8.24.0: an HTTP/3 connection whose first QUIC address fails
+  makes one extra full TLS handshake instead of resuming the session. Requests
+  still work. [curl#24405](https://github.com/curl/curl/issues/24405),
+  [#36](https://github.com/sjapi/Gabriel/issues/36).
 
 ## [0.2.0] - 2026-12-11
 
@@ -178,6 +198,7 @@ First release.
 - Documentation at https://sjapi.github.io/Gabriel/ and benchmarks against
   URLSession in [Benchmarks](Benchmarks/README.md).
 
-[Unreleased]: https://github.com/sjapi/Gabriel/compare/0.2.0...HEAD
+[Unreleased]: https://github.com/sjapi/Gabriel/compare/0.3.0...HEAD
+[0.3.0]: https://github.com/sjapi/Gabriel/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/sjapi/Gabriel/compare/0.1.0...0.2.0
 [0.1.0]: https://github.com/sjapi/Gabriel/releases/tag/0.1.0

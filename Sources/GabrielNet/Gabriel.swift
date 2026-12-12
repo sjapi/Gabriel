@@ -80,7 +80,7 @@ public final class Gabriel: @unchecked Sendable {
     let refreshes = SingleFlight()
     let acceptLanguage = preferredLanguagesHeader()
 
-    /// "Gabriel/0.2.0 libcurl/x.y.z OpenSSL/x.y.z ..."
+    /// "Gabriel/0.3.0 libcurl/x.y.z OpenSSL/x.y.z ..."
     public static var version: String { String(cString: gab_version()) }
 
     /// `Gabriel(baseURL: url) { $0.auth = .bearer(token: { token }) }`
