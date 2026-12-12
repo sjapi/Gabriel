@@ -13,15 +13,16 @@ final class NetworkWatch: @unchecked Sendable {
         var satisfied: Bool
         /// Interface names, the preferred first (`en0` Wi-Fi, `pdp_ip0` cellular).
         var interfaces: [String]
-        /// Gateways of the network, so that another Wi-Fi network on the same interface counts.
-        var gateways: [String]
     }
 
-    /// Whether connections made on `old` cannot work on `new`.
+    /// Whether connections made on `old` cannot work on `new`. Only a lost interface or a
+    /// lost network counts: gateways and addresses change for a moment too often (router
+    /// adverts, DHCP renewals), and a reset fails uploads in flight. Moving to another
+    /// Wi-Fi network drops the interface for a moment, which counts.
     static func connectionsLost(from old: Snapshot?, to new: Snapshot) -> Bool {
         guard let old, old.satisfied else { return false }   // nothing to lose, or already reset
         guard new.satisfied, let primary = old.interfaces.first else { return true }
-        return !new.interfaces.contains(primary) || (new.interfaces.first == primary && new.gateways != old.gateways)
+        return !new.interfaces.contains(primary)
     }
 
     private let monitor = NWPathMonitor()
@@ -43,8 +44,7 @@ final class NetworkWatch: @unchecked Sendable {
 
     private func update(_ path: NWPath) {
         let now = Snapshot(satisfied: path.status == .satisfied,
-                           interfaces: path.availableInterfaces.map(\.name),
-                           gateways: path.gateways.map { "\($0)" })
+                           interfaces: path.availableInterfaces.map(\.name))
         lock.withLock {
             defer { last = now }
             if let client, Self.connectionsLost(from: last, to: now) { gab_client_reset_connections(client) }

@@ -18,9 +18,9 @@ func resetOnceOnTheWire(_ server: Server, _ raw: OpaquePointer) {
 
 @Suite struct NetworkWatchTests {
     typealias Snapshot = NetworkWatch.Snapshot
-    let wifi = Snapshot(satisfied: true, interfaces: ["en0", "pdp_ip0"], gateways: ["192.168.1.1"])
-    let cellular = Snapshot(satisfied: true, interfaces: ["pdp_ip0"], gateways: ["10.0.0.1"])
-    let none = Snapshot(satisfied: false, interfaces: [], gateways: [])
+    let wifi = Snapshot(satisfied: true, interfaces: ["en0", "pdp_ip0"])
+    let cellular = Snapshot(satisfied: true, interfaces: ["pdp_ip0"])
+    let none = Snapshot(satisfied: false, interfaces: [])
 
     @Test func leavingWiFiForCellularLosesTheConnections() {
         #expect(NetworkWatch.connectionsLost(from: wifi, to: cellular))
@@ -31,19 +31,18 @@ func resetOnceOnTheWire(_ server: Server, _ raw: OpaquePointer) {
         #expect(NetworkWatch.connectionsLost(from: cellular, to: none))
     }
 
-    @Test func anotherWiFiNetworkOnTheSameInterfaceLosesTheConnections() {
-        var other = wifi
-        other.gateways = ["10.10.0.1"]
-        #expect(NetworkWatch.connectionsLost(from: wifi, to: other))
+    @Test func aBriefChangeOnTheSameInterfaceKeepsTheConnections() {
+        let reordered = Snapshot(satisfied: true, interfaces: ["en0"])
+        #expect(!NetworkWatch.connectionsLost(from: wifi, to: reordered))
     }
 
     @Test func joiningWiFiKeepsTheCellularConnections() {
-        let both = Snapshot(satisfied: true, interfaces: ["en0", "pdp_ip0"], gateways: ["192.168.1.1"])
+        let both = Snapshot(satisfied: true, interfaces: ["en0", "pdp_ip0"])
         #expect(!NetworkWatch.connectionsLost(from: cellular, to: both))
     }
 
     @Test func aVPNOnTopKeepsTheConnectionsAndItsEndLosesThem() {
-        let vpn = Snapshot(satisfied: true, interfaces: ["utun3", "en0"], gateways: [])
+        let vpn = Snapshot(satisfied: true, interfaces: ["utun3", "en0"])
         #expect(!NetworkWatch.connectionsLost(from: wifi, to: vpn))
         #expect(NetworkWatch.connectionsLost(from: vpn, to: wifi))
     }
