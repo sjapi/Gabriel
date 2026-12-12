@@ -111,6 +111,13 @@ typedef struct gab_request {
     size_t header_count;             /**< number of headers */
     const void *body;                /**< request body or NULL; copied when the request starts */
     size_t body_length;              /**< body size in bytes */
+    const char *body_file;           /**< path of a regular file to send as the body in place of body, or
+                                          NULL. It is opened when the request starts (gab_client_start
+                                          returns 0 when it cannot be, when body is set too, or for HEAD), and read
+                                          in pieces while it is sent, so it is never held in memory. Its
+                                          size is taken then: the file must not change while it is sent.
+                                          Sent again from its start after a redirect that keeps the body.
+                                          gab_ws_open refuses it */
     double timeout;                  /**< whole transfer, seconds; 0: no limit */
     uint32_t max_redirects;          /**< 0: redirects are returned, not followed. Followed are 301, 302,
                                           303, 307 and 308; others, 300 and 304 too, are returned.
@@ -162,6 +169,11 @@ typedef struct gab_callbacks {
     void (*on_data)(void *context, const void *data, size_t length);
     /** Always called exactly once, last. message is a readable detail or "". */
     void (*on_complete)(void *context, gab_error error, const char *message, const gab_metrics *metrics);
+    /** Optional, NULL: none. Body bytes sent so far, of total, each time more are sent; sent
+     *  reaches total only once the whole body is sent, so not when the server answers (413,
+     *  a redirect that drops the body) before. A redirect that sends the body again starts
+     *  again from 0. */
+    void (*on_upload_progress)(void *context, uint64_t sent, uint64_t total);
 } gab_callbacks;
 
 /** Starts a request. Returns 0 without calling any callback when the client,
@@ -174,6 +186,15 @@ gab_task gab_client_start(gab_client *client, const gab_request *request, const 
 /** Cancels a running request; its on_complete follows with GAB_ERR_CANCELLED.
  *  Returns false when the task is unknown or already finished. */
 bool gab_client_cancel(gab_client *client, gab_task task);
+
+/** Call when the network the client's connections use is gone, as when an iPhone leaves
+ *  Wi-Fi for cellular: such a connection often says nothing, so a request on it would
+ *  wait for its whole timeout. Every running request fails with GAB_ERR_RECEIVE and the
+ *  message "the network changed", every WebSocket closes with GAB_ERR_RECEIVE and code
+ *  1006, and every connection is closed. Requests started later open new connections;
+ *  one started at about the same moment may still fail with the others. Thread-safe;
+ *  returns at once, the callbacks follow on the network thread. */
+void gab_client_reset_connections(gab_client *client);
 
 /* ---- WebSockets --------------------------------------------------------- */
 
