@@ -19,6 +19,11 @@ fixes without breaking changes.
   sends a file read from disk in pieces, with every verb, so a large video does
   not need its size in memory. Low level: `Request.bodyFile` and
   `data(for:uploadProgress:)`. See the article "Downloads and Uploads".
+- Each client watches the network and closes its connections when the network
+  they use is gone, as when an iPhone leaves Wi-Fi for cellular. Before, a
+  request on such a connection waited for its whole timeout (60 s by default).
+  Requests in flight fail with `.receive`, and the safe ones are retried on a new
+  connection.
 - C: `gab_client_reset_connections` closes every connection after the network is
   gone, so that a request does not wait for its whole timeout on a connection
   that says nothing. Running requests fail with `GAB_ERR_RECEIVE`.

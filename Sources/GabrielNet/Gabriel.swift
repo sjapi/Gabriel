@@ -77,6 +77,7 @@ public final class Gabriel: @unchecked Sendable {
     public let configuration: Configuration
     /// The C client; nil when the user agent is invalid (see `validate(_:method:)`).
     let raw: OpaquePointer?
+    private let network: NetworkWatch?
     let refreshes = SingleFlight()
     let acceptLanguage = preferredLanguagesHeader()
 
@@ -105,6 +106,7 @@ public final class Gabriel: @unchecked Sendable {
         config.ws_ping_interval = max(0, configuration.webSocketPingInterval)
         if let agent = configuration.userAgent, !isFieldValue(agent) {
             raw = nil   // the C client refuses it too; NUL would cut the C string short
+            network = nil
             return
         }
         // the C client copies the strings
@@ -118,9 +120,13 @@ public final class Gabriel: @unchecked Sendable {
                 }
             }
         }
+        network = raw.map { NetworkWatch(client: $0) }
     }
 
-    deinit { gab_client_destroy(raw) }
+    deinit {
+        network?.stop()
+        gab_client_destroy(raw)
+    }
 
     /// The C client; throws when it could not be created.
     func client() throws -> OpaquePointer {
