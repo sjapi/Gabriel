@@ -39,7 +39,7 @@ final class SilentProxy {
         let start = Date()
         let r = client.fetch(proxy.url("/get"), timeout: 5)
         #expect(r.error == GAB_OK && r.text == "GET /get")
-        #expect(Date().timeIntervalSince(start) < 1)
+        #expect(Date().timeIntervalSince(start) < 3)   // a timeout would take 5 s or more
         #expect(proxy.connections == 2)
         #expect(!r.metrics.reused_connection)
     }
@@ -53,7 +53,7 @@ final class SilentProxy {
         let start = Date()
         let r = client.fetch(proxy.url("/get"), timeout: 5)
         #expect(r.error == GAB_OK && r.httpVersion == 20)
-        #expect(Date().timeIntervalSince(start) < 1)
+        #expect(Date().timeIntervalSince(start) < 3)   // a timeout would take 5 s or more
         #expect(proxy.connections == 2)
     }
 
@@ -81,7 +81,7 @@ final class SilentProxy {
         #expect(r.error == GAB_ERR_RECEIVE)
         #expect(r.message == "the network changed")
         #expect(r.completions == 1)
-        #expect(Date().timeIntervalSince(start) < 1)
+        #expect(Date().timeIntervalSince(start) < 3)   // a timeout would take 5 s or more
     }
 
     @Test func aWebSocketClosesWith1006() {

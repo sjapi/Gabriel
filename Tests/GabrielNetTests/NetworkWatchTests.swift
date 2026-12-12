@@ -5,14 +5,14 @@ import Foundation
 import Testing
 
 /// Resets the client's connections once the server has accepted one, on a thread of its
-/// own: the cooperative pool can be too busy with other tests to do it in time.
-func resetOnceOnTheWire(_ server: Server, _ raw: OpaquePointer) {
-    nonisolated(unsafe) let raw = raw
+/// own: the cooperative pool can be too busy with other tests to do it in time. The
+/// thread keeps the client alive until it is done.
+func resetOnceOnTheWire(_ server: Server, _ api: Gabriel) {
     Thread.detachNewThread {
         let deadline = Date().addingTimeInterval(20)
         while server.connections == 0 && Date() < deadline { usleep(5_000) }
         usleep(100_000)
-        gab_client_reset_connections(raw)
+        if let raw = api.raw { gab_client_reset_connections(raw) }
     }
 }
 
@@ -56,8 +56,7 @@ func resetOnceOnTheWire(_ server: Server, _ raw: OpaquePointer) {
     @Test func aGETInFlightWhenTheNetworkIsGoneIsRetriedOnANewConnection() async throws {
         let server = Server()
         let api = Gabriel(baseURL: server.url("/")) { $0.retry = Gabriel.Retry(baseDelay: 0.01) }
-        let raw = try #require(api.raw)
-        resetOnceOnTheWire(server, raw)
+        resetOnceOnTheWire(server, api)
         let start = Date()
         let response = try await api.get("delay/2000")
         #expect(response.isSuccess)
@@ -68,8 +67,7 @@ func resetOnceOnTheWire(_ server: Server, _ raw: OpaquePointer) {
     @Test func aPOSTInFlightWhenTheNetworkIsGoneThrowsReceive() async throws {
         let server = Server()
         let api = Gabriel(baseURL: server.url("/"))
-        let raw = try #require(api.raw)
-        resetOnceOnTheWire(server, raw)
+        resetOnceOnTheWire(server, api)
         await #expect { try await api.post("delay/2000") } throws: {
             ($0 as? Gabriel.Error)?.kind == .receive && ($0 as? Gabriel.Error)?.message == "the network changed"
         }
