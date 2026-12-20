@@ -118,6 +118,7 @@ final class BodyWriter: @unchecked Sendable {
         nonisolated(unsafe) let raw = client.raw
         let lock = NSLock(), ended = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var accepted = false
+        nonisolated(unsafe) var bodyTask: gab_task = 0   // on_response has no task; on_body_wanted comes first
         @Sendable func end(_ task: gab_task) {
             "X-Checksum".withCString { name in
                 "abc".withCString { value in
@@ -128,15 +129,16 @@ final class BodyWriter: @unchecked Sendable {
             }
             ended.signal()
         }
-        r.onBodyWanted = { task, offset in
+        r.onBodyWanted = { wantedTask, offset in
+            lock.withLock { bodyTask = wantedTask }
             guard redirect, offset == 0 else { return }
             // a thread of its own: the tests running in parallel can keep the global queues busy
             Thread.detachNewThread {
                 usleep(100_000)
-                end(task)
+                end(wantedTask)
             }
         }
-        r.onResponse = { if !redirect { end(r.task) } }
+        r.onResponse = { if !redirect { end(lock.withLock { bodyTask }) } }
         client.start(url, method: "POST", bodyStream: true, recorder: r)
         #expect(r.wait(), "request did not complete")
         #expect(ended.wait(timeout: .now() + 5) == .success)
