@@ -12,6 +12,11 @@ fixes without breaking changes.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-21
+
+This release is 0.4.0, not 0.3.1: the changes below under "Changed" can
+break code that built with 0.3.0.
+
 ### Added
 
 - Uploads: `Gabriel.upload(_:method:query:body:headers:progress:)` sends a body
@@ -21,8 +26,8 @@ fixes without breaking changes.
   `data(for:uploadProgress:)`. See the article "Downloads and Uploads".
 - Each client watches the network and closes its connections when the network,
   or an interface they may use (one that was the preferred one), is gone, as
-  when an iPhone leaves Wi-Fi for cellular. Before, a request on such a connection waited for its whole timeout
-  (60 s by default). Requests in flight fail with `.receive`, and the safe ones
+  when an iPhone leaves Wi-Fi for cellular. Before, a request on such a
+  connection waited for its whole timeout (60 s by default). Requests in flight fail with `.receive`, and the safe ones
   are retried on a new connection. Open WebSockets close too, with kind
   `.receive` and code 1006. The saved TLS sessions are dropped as well, so the
   next connection to each server does a full TLS handshake.
@@ -47,6 +52,13 @@ fixes without breaking changes.
   `gab_callbacks` has `on_upload_progress`; code that sets the fields by name,
   or starts from `{0}`, builds as before, and Swift code that calls the
   memberwise `gab_callbacks(...)` init needs `on_upload_progress: nil`.
+
+### Known issues
+
+- Still with curl 8.24.0: an HTTP/3 connection whose first QUIC address fails
+  makes one extra full TLS handshake instead of resuming the session. Requests
+  still work. [curl#24405](https://github.com/curl/curl/issues/24405),
+  [#36](https://github.com/sjapi/Gabriel/issues/36).
 
 ## [0.3.0] - 2026-12-13
 
@@ -234,7 +246,8 @@ First release.
 - Documentation at https://sjapi.github.io/Gabriel/ and benchmarks against
   URLSession in [Benchmarks](Benchmarks/README.md).
 
-[Unreleased]: https://github.com/sjapi/Gabriel/compare/0.3.0...HEAD
+[Unreleased]: https://github.com/sjapi/Gabriel/compare/0.4.0...HEAD
+[0.4.0]: https://github.com/sjapi/Gabriel/compare/0.3.0...0.4.0
 [0.3.0]: https://github.com/sjapi/Gabriel/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/sjapi/Gabriel/compare/0.1.0...0.2.0
 [0.1.0]: https://github.com/sjapi/Gabriel/releases/tag/0.1.0

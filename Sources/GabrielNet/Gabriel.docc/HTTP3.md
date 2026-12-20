@@ -85,7 +85,7 @@ that depends on Gabriel in its own `Package.swift` can turn on the `NoHTTP3`
 trait in place of the default `HTTP3` one:
 
 ```swift
-.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.3.0"),
+.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.4.0"),
          traits: ["NoHTTP3"])
 ```
 

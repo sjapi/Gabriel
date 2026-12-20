@@ -26,7 +26,7 @@ In Xcode: File > Add Package Dependencies, `https://github.com/sjapi/Gabriel`.
 In `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.3.0")),
+.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.4.0")),
 .product(name: "GabrielNet", package: "Gabriel"),   // or "CGabriel" for the C API
 ```
 
