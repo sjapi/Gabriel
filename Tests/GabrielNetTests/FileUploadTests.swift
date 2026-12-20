@@ -74,6 +74,17 @@ func temporaryFile(_ data: Data) throws -> URL {
         #expect(log.calls.last?.sent == Int64(data.count))
     }
 
+    @Test func aFileThatGetsShorterWhileSentThrowsInternalNotCancellation() async throws {
+        let file = try temporaryFile(pattern(16 << 20))
+        defer { try? FileManager.default.removeItem(at: file) }
+        let path = file.path
+        let api = Gabriel(baseURL: server.url("/"))
+        await #expect { try await api.upload("echo", body: .file(file)) { _, _ in truncate(path, 0) } } throws: {
+            ($0 as? Gabriel.Error)?.kind == .internal
+                && ($0 as? Gabriel.Error)?.message == "could not read the body file: it got shorter while it was sent"
+        }
+    }
+
     @Test func unreadableFileOrTwoBodiesThrowInvalidArgument() async throws {
         let stubbed = Gabriel(baseURL: server.url("/")) { $0.transport = { _ in Gabriel.Response() } }
         let missing = URL(fileURLWithPath: "/no/such/file")

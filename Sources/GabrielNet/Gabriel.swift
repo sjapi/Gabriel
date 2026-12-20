@@ -249,7 +249,8 @@ extension Gabriel {
         public var body: Data?
         /// A file sent as the body in place of ``body``, read from disk in pieces while it
         /// is sent, so it is never held in memory. It must be a regular file that does not
-        /// change while it is sent. Setting both this and ``body``, or this with HEAD,
+        /// change while it is sent; a read that fails, or a file that got shorter, throws
+        /// `.internal`. Setting both this and ``body``, or this with HEAD,
         /// throws `.invalidArgument`.
         public var bodyFile: URL?
         /// Whole transfer, seconds; 0 means no limit.

@@ -109,6 +109,46 @@ final class TempFile {
         #expect(sent.filter { $0 == UInt64(data.count) }.count == 2, "\(sent)")
     }
 
+    @Test func aFileThatGetsShorterWhileSentFailsWithInternal() {
+        let file = TempFile(pattern(16 << 20))
+        let recorder = Recorder(progress: true)
+        let path = file.path
+        recorder.onProgress = { _ in truncate(path, 0) }   // after the first bytes, long before the last
+        let r = client.fetch(server.url("/echo"), method: "POST", bodyFile: file.path, recorder: recorder)
+        #expect(r.error == GAB_ERR_INTERNAL)
+        #expect(r.message == "could not read the body file: it got shorter while it was sent")
+        #expect(r.completions == 1)
+    }
+
+    @Test func aFileThatCannotBeReadFailsWithInternal() {
+        let file = TempFile(pattern(16 << 20))
+        let recorder = Recorder(progress: true)
+        let path = file.path
+        let once = NSLock()
+        nonisolated(unsafe) var swapped = false
+        recorder.onProgress = { _ in
+            once.withLock {
+                guard !swapped else { return }
+                swapped = true
+                // puts a directory in place of the client's descriptor of the file: pread fails with EISDIR
+                let directory = open(NSTemporaryDirectory(), O_RDONLY)
+                for fd in 0..<getdtablesize() where fd != directory {
+                    var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+                    if fcntl(fd, F_GETPATH, &buffer) == 0,
+                       String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                        .hasSuffix((path as NSString).lastPathComponent) {
+                        dup2(directory, fd)
+                    }
+                }
+                close(directory)
+            }
+        }
+        let r = client.fetch(server.url("/echo"), method: "POST", bodyFile: file.path, recorder: recorder)
+        #expect(r.error == GAB_ERR_INTERNAL)
+        #expect(r.message == "could not read the body file: Is a directory", "\(r.message)")
+        #expect(r.completions == 1)
+    }
+
     @Test func noProgressWithoutABody() {
         let recorder = Recorder(progress: true)
         let r = client.fetch(server.url("/get"), recorder: recorder)

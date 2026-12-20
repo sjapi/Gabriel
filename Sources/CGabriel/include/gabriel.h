@@ -115,7 +115,9 @@ typedef struct gab_request {
                                           NULL. It is opened when the request starts (gab_client_start
                                           returns 0 when it cannot be, when body is set too, or for HEAD), and read
                                           in pieces while it is sent, so it is never held in memory. Its
-                                          size is taken then: the file must not change while it is sent.
+                                          size is taken then: the file must not change while it is sent;
+                                          a read that fails, or a file that got shorter, fails the request
+                                          with GAB_ERR_INTERNAL.
                                           Sent again from its start after a redirect that keeps the body.
                                           gab_ws_open refuses it */
     double timeout;                  /**< whole transfer, seconds; 0: no limit */

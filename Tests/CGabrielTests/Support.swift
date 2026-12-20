@@ -157,6 +157,8 @@ final class Recorder: @unchecked Sendable {
     }
 
     private let recordsProgress: Bool
+    /// Runs on the network thread after each recorded progress call, with the bytes sent.
+    var onProgress: (@Sendable (UInt64) -> Void)?
     private var _progress: [(sent: UInt64, total: UInt64)] = []
     var progress: [(sent: UInt64, total: UInt64)] { lock.withLock { _progress } }
 
@@ -242,6 +244,7 @@ final class Recorder: @unchecked Sendable {
             on_upload_progress: recordsProgress ? { ctx, sent, total in
                 let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
                 r.lock.withLock { r._progress.append((sent, total)) }
+                r.onProgress?(sent)
             } : nil)
     }
 }

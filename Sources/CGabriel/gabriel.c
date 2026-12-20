@@ -107,6 +107,7 @@ typedef struct transfer {
     int body_fd;
     curl_off_t file_offset;         /* where the next read of body_fd starts */
     curl_off_t progress_sent;       /* body bytes last reported to on_upload_progress */
+    char file_error[128];           /* why reading body_fd failed, or "" */
     double timeout;
     uint32_t max_redirects;
     gab_callbacks callbacks;
@@ -807,12 +808,21 @@ static int on_debug(CURL *easy, curl_infotype type, char *data, size_t size, voi
 /* Whether t's request sends a body (POST always does, maybe an empty one). */
 static bool sends_body(const transfer *t) { return t->has_body || !strcmp(t->method, "POST"); }
 
+/* Reads the body file. A failure ends the transfer with GAB_ERR_INTERNAL and file_error
+ * (see network_main), not as a cancellation, which is what curl makes of the abort. */
 static size_t file_read(char *buf, size_t size, size_t count, void *user) {
     transfer *t = user;
     ssize_t n;
     do n = pread(t->body_fd, buf, size * count, (off_t)t->file_offset);
     while (n < 0 && errno == EINTR);
-    if (n < 0) return CURL_READFUNC_ABORT;
+    if (n < 0) {
+        snprintf(t->file_error, sizeof t->file_error, "could not read the body file: %s", strerror(errno));
+        return CURL_READFUNC_ABORT;
+    }
+    if (n == 0 && size * count > 0 && (uint64_t)t->file_offset < (uint64_t)t->body_length) {
+        snprintf(t->file_error, sizeof t->file_error, "could not read the body file: it got shorter while it was sent");
+        return CURL_READFUNC_ABORT;
+    }
     t->file_offset += n;
     return (size_t)n;
 }
@@ -1350,7 +1360,9 @@ static void *network_main(void *arg) {
                 } else {
                     /* with GAB_HTTP_3 curl returns the QUIC attempt's error (timeout, refused,
                        send error) when both attempts failed; one that failed on trust says more */
-                    if (result != CURLE_OK && !t->response_delivered && t->trust_failure[0])
+                    if (result == CURLE_ABORTED_BY_CALLBACK && t->file_error[0])
+                        finish(c, t, GAB_ERR_INTERNAL, t->file_error);
+                    else if (result != CURLE_OK && !t->response_delivered && t->trust_failure[0])
                         finish(c, t, GAB_ERR_TLS, t->trust_failure);
                     else
                         finish(c, t, map_error(result), result == CURLE_OK ? "" : (t->error[0] ? t->error : curl_easy_strerror(result)));
