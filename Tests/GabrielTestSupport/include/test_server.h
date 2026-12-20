@@ -11,7 +11,7 @@
  *   /headers-out       X-Custom: hello, X-Multi: a, X-Multi: b
  *   /status/<code>     responds with <code>
  *   /early/<code>      <code> (a 3xx to /method) as soon as the request head is read, its body
- *                      "early" 200 ms later; the request body is read only after that, and dropped
+ *                      "early" 1 s later; the request body is read only after that, and dropped
  *   /redirect/<n>      302 to /redirect/<n-1>, finally to /get
  *   /redirect-to?<url> 302 to <url>
  *   /redirect-code/<code>?<url>  <code> (300-399) to <url>, body "moved" (none for 304)

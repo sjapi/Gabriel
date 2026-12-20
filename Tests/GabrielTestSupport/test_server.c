@@ -716,7 +716,7 @@ static void serve(conn *c) {
             free(head);
             bool sent = respond(c, code, code >= 300 && code < 400 ? "Location: /method\r\n" : NULL, "early", 5, true,
                                 false) &&
-                        sleep_ms(c->server, 200) && conn_write(c, "early", 5);
+                        sleep_ms(c->server, 1000) && conn_write(c, "early", 5);
             while (sent && fill(c)) c->len = 0; /* the body, until the client closes */
             return;
         }

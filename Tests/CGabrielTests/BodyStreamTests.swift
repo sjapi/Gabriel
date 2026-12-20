@@ -109,41 +109,44 @@ final class BodyWriter: @unchecked Sendable {
         #expect(r.message.contains("trailers"))
     }
 
-    /// Ends the body with a trailer 100 ms after the first on_body_wanted: after the head of an
-    /// /early response, before its body.
-    private func endLate(_ url: String) -> (Recorder, accepted: Bool) {
+    /// Ends the body with a trailer after the head of an /early response has stopped the upload,
+    /// and before its body, which comes 1 s after the head: as the response is delivered (with
+    /// the first byte of its body), or for a redirect, which is not delivered, 100 ms after the
+    /// first on_body_wanted.
+    private func endAfterTheHead(_ url: String, redirect: Bool) -> (Recorder, accepted: Bool) {
         let r = Recorder()
         nonisolated(unsafe) let raw = client.raw
-        let accepted = NSLock(), ended = DispatchSemaphore(value: 0)
-        nonisolated(unsafe) var ok = false
-        r.onBodyWanted = { task, offset in
-            guard offset == 0 else { return }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
-                ok = accepted.withLock {
-                    "X-Checksum".withCString { name in
-                        "abc".withCString { value in
-                            var trailer = gab_header(name: name, value: value)
-                            return gab_client_end_body(raw, task, 0, &trailer, 1)
-                        }
-                    }
+        let lock = NSLock(), ended = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var accepted = false
+        @Sendable func end(_ task: gab_task) {
+            "X-Checksum".withCString { name in
+                "abc".withCString { value in
+                    var trailer = gab_header(name: name, value: value)
+                    let ok = gab_client_end_body(raw, task, 0, &trailer, 1)
+                    lock.withLock { accepted = ok }
                 }
-                ended.signal()
             }
+            ended.signal()
         }
+        r.onBodyWanted = { task, offset in
+            guard redirect, offset == 0 else { return }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { end(task) }
+        }
+        r.onResponse = { if !redirect { end(r.task) } }
         client.start(url, method: "POST", bodyStream: true, recorder: r)
         #expect(r.wait(), "request did not complete")
         #expect(ended.wait(timeout: .now() + 5) == .success)
-        return (r, accepted.withLock { ok })
+        return (r, lock.withLock { accepted })
     }
 
     @Test func aResponseBeforeTheEndOfTheBodyIsNotATrailerError() {
-        let (r, accepted) = endLate(server.url("/early/413"))
+        let (r, accepted) = endAfterTheHead(server.url("/early/413"), redirect: false)
         #expect(accepted)
         #expect(r.error == GAB_OK && r.status == 413 && r.text == "early", "\(r.message)")
     }
 
     @Test func trailersOfABodyDroppedByA303AreDroppedToo() {
-        let (r, accepted) = endLate(server.url("/early/303"))
+        let (r, accepted) = endAfterTheHead(server.url("/early/303"), redirect: true)
         #expect(accepted)
         #expect(r.error == GAB_OK && r.text == "GET" && r.metrics.redirects == 1, "\(r.message)")
     }
