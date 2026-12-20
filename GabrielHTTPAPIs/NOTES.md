@@ -52,15 +52,25 @@ target) and run with the Swift 6.4 toolchain's runtime on
 
 - Conformance cases left out: `testBasicCookieSetAndUse` (Gabriel has no
   cookie store; a request sends the `Cookie` header it has), `testETag`
-  (no HTTP cache) and `testBadHTTPCase` (curl reads a status line with
-  `Http/1.1`, any case, as HTTP/1.1, where the test wants an error).
+  (no HTTP cache) and `testBadHTTPCase`. The last is curl's, not Gabriel's:
+  curl reads a status line with `Http/1.1`, any case, as HTTP/1.1, where the
+  test wants an error; it stays left out as long as curl does so.
+- Brotli is not built into Gabriel's curl (`CURL_BROTLI=OFF` in
+  `scripts/build-deps.sh`; gzip and deflate are): the conformance case
+  `testBrotli` passes, but with its known issue, as the server answers
+  without `Content-Encoding: br`.
 - Request trailers need HTTP/1.1: curl sends them only after a chunked body.
   Over HTTP/2 and HTTP/3 a request that ends its body with trailers fails with
-  `.send`.
+  `.send`, and only once its whole response has arrived: the response handler
+  may already have read all of it when `perform` throws.
 - The response head comes with the first byte of its body, or at the end when
   there is none: Gabriel follows redirects itself. So a request body that
   waits for the head of a response that waits for that body never ends (until
   the timeout); one that waits for bytes of the response body works.
+- `perform` returns only once the body's producer has returned. It is
+  cancelled when the request ends, and a writer's calls throw then; but a
+  producer that waits on something of its own that ignores cancellation
+  keeps `perform` from returning until that wait ends.
 - `RequestOptions.timeout` limits the whole request, reading the body included
   (Gabriel's request timeout), not a stall.
 - `Gabriel`'s network watch (connections dropped when the path changes) is
