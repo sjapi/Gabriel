@@ -88,7 +88,7 @@ extension GabrielHTTPClient {
             finalElement: consuming HTTPFields?
         ) async throws(any Error) where Buffer.Element: ~Copyable {
             try await write(buffer: &buffer)
-            try transfer.end(at: offset, trailers: finalElement, generation: generation)
+            try await transfer.end(at: offset, trailers: finalElement, generation: generation)
         }
 
         private static func take<Buffer: RangeReplaceableContainer<UInt8> & ~Copyable>(_ buffer: inout Buffer) -> [UInt8] {

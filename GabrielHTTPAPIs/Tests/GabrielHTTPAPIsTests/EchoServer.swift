@@ -5,6 +5,7 @@ import Foundation
 ///
 ///   /echo       200, the request body; X-Trailers: the request trailers, as "name: value; ..."
 ///   /307        307 to /echo, after reading the body
+///   /drop       closes the connection once the request head is read
 final class EchoServer: @unchecked Sendable {
     let port: Int
     private let listener: Int32
@@ -51,6 +52,7 @@ final class EchoServer: @unchecked Sendable {
                     guard let colon = line.firstIndex(of: ":") else { return nil }
                     return (line[..<colon].lowercased(), line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
                 }, uniquingKeysWith: { $1 })
+                if path == "/drop" { return }   // closes without reading the body
                 var body: [UInt8] = []
                 var trailers: [String] = []
                 if headers["transfer-encoding"] == "chunked" {

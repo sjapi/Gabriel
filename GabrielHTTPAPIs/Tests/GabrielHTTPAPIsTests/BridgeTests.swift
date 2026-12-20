@@ -230,6 +230,52 @@ import Testing
         #expect(running(client) == 0)
     }
 
+    @available(anyAppleOS 27.0, *)
+    @Test func aWriteTheClientRefusesWaitsForCurl() async throws {
+        let client = GabrielHTTPClient()
+        let server = EchoServer()
+        let transfer = Transfer(client.engine)
+        let url = "http://127.0.0.1:\(server.port)/echo"
+        _ = try transfer.start(HTTPRequest(method: .post, scheme: "http", authority: "127.0.0.1:\(server.port)", path: "/echo"),
+                               url: url, body: .restartable { _ in }, options: client.defaultRequestOptions)
+        let first = try #require(await transfer.nextStart())
+        // Past the bytes written, so the C client refuses it, as it does a write that comes
+        // after curl dropped the body to send it again and before the on_body_wanted that says so.
+        let done = Atomic(false)
+        let write = Task {
+            defer { done.store(true, ordering: .relaxed) }
+            try await transfer.write([1], at: 5, generation: first.generation)
+        }
+        while !done.load(ordering: .relaxed) {
+            transfer.wanted(0)   // as on_body_wanted asks for the body again
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await #expect(throws: Transfer.Stopped.self) { try await write.value }
+        #expect(await transfer.nextStart()?.generation == first.generation + 1)
+        transfer.cancel()
+        await transfer.completion()
+        #expect(running(client) == 0)
+    }
+
+    @available(anyAppleOS 27.0, *)
+    @Test func aServerThatDropsTheUploadIsASendOrReceiveError() async throws {
+        let client = GabrielHTTPClient()
+        let piece = [UInt8](repeating: 7, count: 64 << 10)
+        await #expect {
+            _ = try await send(to: "/drop", client: client, body: .restartable { writer in
+                var writer = writer
+                for _ in 0..<1024 {   // 64 MiB, far more than the socket buffers hold
+                    var buffer = UniqueArray<UInt8>(copying: piece)
+                    try await writer.write(buffer: &buffer)
+                }
+                try await writer.finish(trailer: nil)
+            })
+        } throws: { error in
+            [.send, .receive].contains((error as? Gabriel.Error)?.kind)
+        }
+        #expect(running(client) == 0)
+    }
+
     /// Sends `body` to an EchoServer path and returns what /echo answers.
     @available(anyAppleOS 27.0, *)
     private func send(to path: String, client: GabrielHTTPClient,

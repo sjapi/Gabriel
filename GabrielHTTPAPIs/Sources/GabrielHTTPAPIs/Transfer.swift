@@ -39,6 +39,7 @@ final class Transfer: Sendable {
 
         // request body
         var seekable = false
+        var knownLength: UInt64?
         var bodyError: (any Error)?          // the producer's, which ends the request
         var generation = 0
         var start: (offset: UInt64, generation: Int)?   // for the producer to begin
@@ -69,6 +70,7 @@ final class Transfer: Sendable {
         try state.withLock { s in
             if s.cancelled { throw CancellationError() }
             s.seekable = body?.isSeekable ?? false
+            s.knownLength = body?.knownLength.flatMap { UInt64(exactly: $0) }
             // under the lock: callbacks may come before gab_client_start returns, and need the task
             let context = Unmanaged.passRetained(self)
             var callbacks = gab_callbacks(context: context.toOpaque(), on_response: onResponse, on_data: onData,
@@ -184,13 +186,16 @@ final class Transfer: Sendable {
                 if !state.withLock({ $0.ended || $0.generation != start.generation }) {
                     fail(Gabriel.Error(.invalidArgument, "the request body was not finished"), start.generation)
                 }
+            } catch is Stopped {
+                // ours: the request ended, or curl wants the body again
             } catch {
                 fail(error, start.generation)
             }
         }
     }
 
-    private func nextStart() async -> (offset: UInt64, generation: Int)? {
+    /// The next start of the producer, nil once the request ended. Internal for the tests.
+    func nextStart() async -> (offset: UInt64, generation: Int)? {
         while true {
             await withCheckedContinuation { c in
                 state.withLock { s in
@@ -218,44 +223,62 @@ final class Transfer: Sendable {
     }
 
     /// Hands bytes to the C client at `offset`, then waits until curl has taken them.
+    ///
+    /// The C client refuses a write when the request has ended, and when curl wants the body
+    /// again: it drops what was written on the network thread (a 307, a new connection), and a
+    /// write past that is refused before the on_body_wanted that tells this generation. So a
+    /// refusal is no error of the producer: the write waits for that call or for the outcome,
+    /// and throws Stopped. What the producer did wrong is checked here, before the C client.
     func write(_ bytes: [UInt8], at offset: UInt64, generation: Int) async throws {
         let end = offset + UInt64(bytes.count)
         let task = try state.withLock { s in
-            guard s.generation == generation, s.outcome == nil, !s.ended else { throw Stopped() }
+            guard s.generation == generation, s.outcome == nil else { throw Stopped() }
+            guard !s.ended else { throw Gabriel.Error(.invalidArgument, "the request body was written after its end") }
+            if let known = s.knownLength, end > known {
+                throw Gabriel.Error(.invalidArgument, "the request body is longer than its knownLength")
+            }
             s.written = end
             return s.task
         }
         let accepted = bytes.withUnsafeBytes { gab_client_write_body(engine.raw, task, offset, $0.baseAddress, $0.count) }
-        guard accepted else { throw stopped(generation, else: Gabriel.Error(.invalidArgument, "the request body is longer than its knownLength")) }
-        await withCheckedContinuation { c in
-            state.withLock { s in
-                if s.generation != generation || s.outcome != nil || s.taken >= end { c.resume() } else { s.writeWaiter = c }
-            }
-        }
+        await waitForCurl { s in s.generation != generation || s.outcome != nil || (accepted && s.taken >= end) }
         try state.withLock { s in
             guard s.generation == generation, s.outcome == nil else { throw Stopped() }
         }
     }
 
-    /// Ends the body at `offset`, with trailers.
-    func end(at offset: UInt64, trailers: HTTPFields?, generation: Int) throws {
+    /// Ends the body at `offset`, with trailers. A refusal of the C client is handled as in write.
+    func end(at offset: UInt64, trailers: HTTPFields?, generation: Int) async throws {
+        let fields = trailers.map { $0.map { ($0.name.rawName, $0.value) } } ?? []
         let task = try state.withLock { s in
-            guard s.generation == generation, s.outcome == nil, !s.ended else { throw Stopped() }
+            guard s.generation == generation, s.outcome == nil else { throw Stopped() }
+            guard !s.ended else { throw Gabriel.Error(.invalidArgument, "the request body was ended twice") }
+            if let known = s.knownLength {
+                guard offset == known else { throw Gabriel.Error(.invalidArgument, "the request body is shorter than its knownLength") }
+                guard fields.isEmpty else { throw Gabriel.Error(.invalidArgument, "trailers need a request body without knownLength") }
+            }
+            // as the C client checks them (gab_client_start): no control character but HTAB
+            guard fields.allSatisfy({ $0.1.utf8.allSatisfy { $0 >= 0x20 && $0 != 0x7F || $0 == 0x09 } }) else {
+                throw Gabriel.Error(.invalidArgument, "a trailer value holds a control character")
+            }
             s.ended = true   // before gab_client_end_body: curl may want the body again at once
             return s.task
         }
-        let fields = trailers.map { $0.map { ($0.name.rawName, $0.value) } } ?? []
-        let accepted = withHeaders(fields) { gab_client_end_body(engine.raw, task, offset, $0, $1) }
-        guard accepted else {
-            throw stopped(generation, else: Gabriel.Error(.invalidArgument, trailers?.isEmpty == false
-                                                          ? "trailers need a request body without knownLength"
-                                                          : "the request body is shorter than its knownLength"))
-        }
+        guard !withHeaders(fields, { gab_client_end_body(engine.raw, task, offset, $0, $1) }) else { return }
+        await waitForCurl { s in s.generation != generation || s.outcome != nil }
+        throw Stopped()
     }
 
-    /// Stopped when the request ended or wants the body again, otherwise `error`.
-    private func stopped(_ generation: Int, else error: any Error) -> any Error {
-        state.withLock { s in s.generation != generation || s.outcome != nil ? Stopped() : error }
+    /// Waits until `ready`, checked on each on_body_wanted and on the outcome.
+    private func waitForCurl(_ ready: @escaping (borrowing State) -> Bool) async {
+        while true {
+            await withCheckedContinuation { c in
+                state.withLock { s in
+                    if ready(s) { c.resume() } else { s.writeWaiter = c }
+                }
+            }
+            if state.withLock({ ready($0) }) { return }
+        }
     }
 
     // MARK: C callbacks
@@ -282,7 +305,8 @@ final class Transfer: Sendable {
         state.withLock { $0.trailers = trailers }
     }
 
-    fileprivate func wanted(_ offset: UInt64) {
+    /// on_body_wanted. Internal for the tests.
+    func wanted(_ offset: UInt64) {
         state.withLock { s in
             if !s.producing {
                 s.producing = true
