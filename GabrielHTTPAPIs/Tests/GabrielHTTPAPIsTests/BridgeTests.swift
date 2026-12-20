@@ -261,6 +261,14 @@ import Testing
             defer { done.store(true, ordering: .relaxed) }
             try await transfer.write([1], at: 5, generation: first.generation)
         }
+        // Refused, the write waits for on_body_wanted: one that threw at once is done by now.
+        try await Task.sleep(for: .milliseconds(200))
+        guard !done.load(ordering: .relaxed) else {
+            Issue.record("the refused write did not wait for on_body_wanted")
+            transfer.cancel()
+            await transfer.completion()
+            return
+        }
         while !done.load(ordering: .relaxed) {
             transfer.wanted(0)   // as on_body_wanted asks for the body again
             try await Task.sleep(for: .milliseconds(10))
