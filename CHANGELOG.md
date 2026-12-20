@@ -22,8 +22,8 @@ fixes without breaking changes.
   body (HTTP/1.1 chunked, HTTP/2, HTTP/3), just before `on_complete`. Without it,
   trailers are dropped as before.
 - C: request bodies written while the request runs. With `gab_request.body_stream`,
-  `gab_callbacks.on_body_wanted` asks for the bytes from an offset, and
-  `gab_client_write_body` and `gab_client_end_body` give them, one write at a time
+  `gab_callbacks.on_body_wanted` asks for the bytes from an offset (with the task,
+  as it can come before `gab_client_start` returns), and `gab_client_write_body` and `gab_client_end_body` give them, one write at a time
   (backpressure). A body of unknown length goes out chunked over HTTP/1.1, where
   trailer fields can follow it. A redirect that keeps the body, or a request curl
   sends again on a new connection, asks for it again from 0.

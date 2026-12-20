@@ -24,7 +24,8 @@ final class BodyWriter: @unchecked Sendable {
     /// Sets up `recorder` to write this body; start the request with it afterwards.
     func attach(to client: Client, _ recorder: Recorder) -> Recorder {
         nonisolated(unsafe) let raw = client.raw
-        recorder.onBodyWanted = { offset in self.queue.async { self.write(raw, recorder.task, from: offset) } }
+        // the task passed, not recorder.task: the first call can come before the start returns
+        recorder.onBodyWanted = { task, offset in self.queue.async { self.write(raw, task, from: offset) } }
         return recorder
     }
 
@@ -142,7 +143,7 @@ final class BodyWriter: @unchecked Sendable {
 
     @Test func requestsThatCannotStreamAreRefused() {
         let wanting = Recorder()
-        wanting.onBodyWanted = { _ in }
+        wanting.onBodyWanted = { _, _ in }
         #expect(client.start(server.url("/echo"), method: "HEAD", bodyStream: true, recorder: wanting).task == 0)
         #expect(client.start(server.url("/echo"), method: "POST", body: Data("x".utf8), bodyStream: true,
                              recorder: wanting).task == 0)
@@ -151,7 +152,7 @@ final class BodyWriter: @unchecked Sendable {
 
     @Test func writesAreCheckedAgainstTheBodySoFar() {
         let r = Recorder()
-        r.onBodyWanted = { _ in }
+        r.onBodyWanted = { _, _ in }
         client.start(server.url("/hang"), method: "POST", bodyStream: true, bodyLength: 10, recorder: r)
         let raw = client.raw, task = r.task
         func write(_ offset: UInt64, _ text: String) -> Bool {
@@ -179,7 +180,7 @@ final class BodyWriter: @unchecked Sendable {
 
     @Test func invalidTrailersAreRefused() {
         let r = Recorder()
-        r.onBodyWanted = { _ in }
+        r.onBodyWanted = { _, _ in }
         client.start(server.url("/hang"), method: "POST", bodyStream: true, recorder: r)
         for (name, value) in [("Bad Name", "1"), ("X-A", "line\r\nbreak"), ("", "1")] {
             name.withCString { n in
@@ -196,12 +197,12 @@ final class BodyWriter: @unchecked Sendable {
 
     @Test func waitingForTheBodyTimesOutOrIsCancelled() {
         let idle = Recorder()
-        idle.onBodyWanted = { _ in }
+        idle.onBodyWanted = { _, _ in }
         client.start(server.url("/echo"), method: "POST", bodyStream: true, timeout: 0.5, recorder: idle)
         #expect(idle.wait() && idle.error == GAB_ERR_TIMEOUT)
         #expect(idle.wanted == [0])
         let cancelled = Recorder()
-        cancelled.onBodyWanted = { _ in }
+        cancelled.onBodyWanted = { _, _ in }
         client.start(server.url("/echo"), method: "POST", bodyStream: true, recorder: cancelled)
         usleep(100_000)
         gab_client_cancel(client.raw, cancelled.task)

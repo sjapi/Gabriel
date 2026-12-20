@@ -181,8 +181,9 @@ final class Recorder: @unchecked Sendable {
         get { lock.withLock { _task } }
         set { lock.withLock { _task = newValue } }
     }
-    /// Runs on the network thread after each on_body_wanted is recorded; set before the start.
-    var onBodyWanted: (@Sendable (UInt64) -> Void)?
+    /// Runs on the network thread after each on_body_wanted is recorded, with its task and
+    /// offset; set before the start. The first can come before `task` is set.
+    var onBodyWanted: (@Sendable (gab_task, UInt64) -> Void)?
     private var _wanted: [UInt64] = []
     /// The offsets passed to on_body_wanted.
     var wanted: [UInt64] { lock.withLock { _wanted } }
@@ -280,10 +281,10 @@ final class Recorder: @unchecked Sendable {
                     r._trailers = trailers
                 }
             } : nil,
-            on_body_wanted: onBodyWanted == nil ? nil : { ctx, offset in
+            on_body_wanted: onBodyWanted == nil ? nil : { ctx, task, offset in
                 let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
                 r.lock.withLock { r._wanted.append(offset) }
-                r.onBodyWanted?(offset)
+                r.onBodyWanted?(task, offset)
             })
     }
 }

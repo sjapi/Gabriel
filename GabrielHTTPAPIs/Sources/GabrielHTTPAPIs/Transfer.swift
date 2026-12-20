@@ -375,8 +375,8 @@ private func onTrailers(_ context: UnsafeMutableRawPointer?, _ trailers: UnsafeP
 }
 
 @available(anyAppleOS 27.0, *)
-private func onBodyWanted(_ context: UnsafeMutableRawPointer?, _ offset: UInt64) {
-    transfer(context).wanted(offset)
+private func onBodyWanted(_ context: UnsafeMutableRawPointer?, _ task: gab_task, _ offset: UInt64) {
+    transfer(context).wanted(offset)   // the task is set before: start holds the lock around gab_client_start
 }
 
 @available(anyAppleOS 27.0, *)

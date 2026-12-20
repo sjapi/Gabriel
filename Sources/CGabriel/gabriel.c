@@ -916,7 +916,7 @@ static size_t stream_read(char *buf, size_t size, size_t count, void *user) {
     if (!n && ended) return 0; /* the end of the body; curl asks for the trailers next */
     if (empty && !ended && t->wanted != offset) {
         t->wanted = offset;
-        t->callbacks.on_body_wanted(t->callbacks.context, offset);
+        t->callbacks.on_body_wanted(t->callbacks.context, t->id, offset);
     }
     if (n) return n;
     t->send_paused = true;
