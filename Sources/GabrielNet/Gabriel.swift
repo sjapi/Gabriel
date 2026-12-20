@@ -75,7 +75,7 @@ public final class Gabriel: @unchecked Sendable {
 
     /// The settings this client was created with.
     public let configuration: Configuration
-    /// The C client; nil when the user agent is invalid (see `validate(_:method:)`).
+    /// The C client; nil when the user agent is invalid (see `validate(_:webSocket:)`).
     let raw: OpaquePointer?
     private let network: NetworkWatch?
     let refreshes = SingleFlight()
@@ -139,8 +139,12 @@ public final class Gabriel: @unchecked Sendable {
     /// method or header name that is not an HTTP token, a header value or user agent
     /// with a control character other than tab, or a blank `Host`, `Content-Length` or
     /// `Transfer-Encoding`. Runs before a stub transport as well, so
-    /// tests catch what would fail on the network. WebSockets ignore the method.
-    func validate(_ request: Request, method checksMethod: Bool = true) throws {
+    /// tests catch what would fail on the network. WebSockets ignore the method and
+    /// refuse a body file.
+    func validate(_ request: Request, webSocket: Bool = false) throws {
+        if webSocket, request.bodyFile != nil {
+            throw Error(.invalidArgument, "a WebSocket cannot send a body file")
+        }
         if let file = request.bodyFile {
             guard request.body == nil else { throw Error(.invalidArgument, "a request has a body or a body file, not both") }
             guard request.method != .head else { throw Error(.invalidArgument, "a HEAD request cannot send a body file") }
@@ -158,7 +162,7 @@ public final class Gabriel: @unchecked Sendable {
             throw Error(.invalidArgument, "the user agent holds a control character")
         }
         let method = request.method.rawValue
-        if checksMethod, !method.isEmpty, !isToken(method) {
+        if !webSocket, !method.isEmpty, !isToken(method) {
             throw Error(.invalidArgument, "the method \(method.debugDescription) is not an HTTP token")
         }
         for header in request.headers {

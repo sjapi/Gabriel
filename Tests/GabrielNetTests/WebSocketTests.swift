@@ -59,6 +59,16 @@ extension Server {
         #expect(server.webSocketsOpen == 0)
     }
 
+    @Test func aBodyFileIsRefusedBeforeAnythingIsSent() async throws {
+        var request = Gabriel.Request(method: .get, url: server.url("/ws"))
+        request.bodyFile = URL(fileURLWithPath: "/no/such/file")   // refused for being there, not for being missing
+        await #expect { try await Gabriel().webSocket(for: request) } throws: {
+            ($0 as? Gabriel.Error)?.kind == .invalidArgument
+                && ($0 as? Gabriel.Error)?.message == "a WebSocket cannot send a body file"
+        }
+        #expect(server.connections == 0)
+    }
+
     @Test func invalidCloseCodeThrowsAndKeepsTheSocketOpen() async throws {
         let socket = try await Gabriel(baseURL: server.url("/")).webSocket("ws")
         for code in [999, 1005, 1006, 2000, 5000] {
