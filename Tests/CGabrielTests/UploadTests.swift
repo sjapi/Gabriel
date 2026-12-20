@@ -149,6 +149,24 @@ final class TempFile {
         #expect(r.completions == 1)
     }
 
+    @Test func progressStartsAgainWhenCurlSendsTheFileAgain() {
+        // REFUSED_STREAM after the whole body: curl rewinds the file and sends it again
+        let tls = TestServer(tls: true, http2: true)
+        let client = Client(caFile: Resources.path("test-ca.pem"))
+        let data = pattern(300_000)
+        let file = TempFile(data)
+        let recorder = Recorder(progress: true)
+        let r = client.fetch(tls.url("/h2/refuse/10/1"), method: "POST", bodyFile: file.path, recorder: recorder)
+        #expect(r.error == GAB_OK && r.text.hasPrefix("attempt 2: "), "\(r.message)")
+        let sent = recorder.progress.map(\.sent)
+        #expect(sent.filter { $0 == UInt64(data.count) }.count == 2, "\(sent)")
+        let memory = Recorder(progress: true)
+        let m = client.fetch(tls.url("/h2/refuse/11/1"), method: "POST", body: data, recorder: memory)
+        #expect(m.error == GAB_OK && m.text.hasPrefix("attempt 2: "), "\(m.message)")
+        let memorySent = memory.progress.map(\.sent)
+        #expect(memorySent.filter { $0 == UInt64(data.count) }.count == 2, "\(memorySent)")
+    }
+
     @Test func noProgressWithoutABody() {
         let recorder = Recorder(progress: true)
         let r = client.fetch(server.url("/get"), recorder: recorder)

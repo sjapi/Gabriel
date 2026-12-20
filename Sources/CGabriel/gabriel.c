@@ -831,12 +831,15 @@ static int file_seek(void *user, curl_off_t offset, int origin) {
     transfer *t = user;
     if (origin != SEEK_SET || offset < 0) return CURL_SEEKFUNC_CANTSEEK;
     t->file_offset = offset;
+    /* curl sends the body again (a retry on a new connection): so does the progress, from 0 */
+    if (offset == 0) t->progress_sent = 0;
     return CURL_SEEKFUNC_OK;
 }
 
 static int on_progress(void *user, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
     (void)dltotal, (void)dlnow, (void)ultotal;
     transfer *t = user;
+    if (ulnow < t->progress_sent) t->progress_sent = 0; /* curl sends a body in memory again */
     if (t->has_body && ulnow > t->progress_sent) {
         t->progress_sent = ulnow;
         t->callbacks.on_upload_progress(t->callbacks.context, (uint64_t)ulnow, (uint64_t)t->body_length);

@@ -176,8 +176,8 @@ typedef struct gab_callbacks {
     void (*on_complete)(void *context, gab_error error, const char *message, const gab_metrics *metrics);
     /** Optional, NULL: none. Body bytes sent so far, of total, each time more are sent; sent
      *  reaches total only once the whole body is sent, so not when the server answers (413,
-     *  a redirect that drops the body) before. A redirect that sends the body again starts
-     *  again from 0. */
+     *  a redirect that drops the body) before. A redirect that sends the body again, or a
+     *  request sent again on a new connection (HTTP/2 REFUSED_STREAM, say), starts again from 0. */
     void (*on_upload_progress)(void *context, uint64_t sent, uint64_t total);
 } gab_callbacks;
 

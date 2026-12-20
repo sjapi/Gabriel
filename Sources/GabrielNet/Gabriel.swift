@@ -182,8 +182,8 @@ public final class Gabriel: @unchecked Sendable {
     ///
     /// `uploadProgress` gets the body bytes sent so far and the body size, each time more
     /// are sent, until the whole body is sent (not when the server answers before); it
-    /// runs on the network thread, so keep it short. After a redirect that
-    /// sends the body again, it starts again from 0.
+    /// runs on the network thread, so keep it short. After a redirect that sends the body
+    /// again, or when the request is sent again on a new connection, it starts again from 0.
     public func data(for request: Request,
                      uploadProgress: (@Sendable (_ sent: Int64, _ total: Int64) -> Void)? = nil) async throws -> Response {
         try Task.checkCancellation()
