@@ -109,6 +109,45 @@ final class BodyWriter: @unchecked Sendable {
         #expect(r.message.contains("trailers"))
     }
 
+    /// Ends the body with a trailer 100 ms after the first on_body_wanted: after the head of an
+    /// /early response, before its body.
+    private func endLate(_ url: String) -> (Recorder, accepted: Bool) {
+        let r = Recorder()
+        nonisolated(unsafe) let raw = client.raw
+        let accepted = NSLock(), ended = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var ok = false
+        r.onBodyWanted = { task, offset in
+            guard offset == 0 else { return }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
+                ok = accepted.withLock {
+                    "X-Checksum".withCString { name in
+                        "abc".withCString { value in
+                            var trailer = gab_header(name: name, value: value)
+                            return gab_client_end_body(raw, task, 0, &trailer, 1)
+                        }
+                    }
+                }
+                ended.signal()
+            }
+        }
+        client.start(url, method: "POST", bodyStream: true, recorder: r)
+        #expect(r.wait(), "request did not complete")
+        #expect(ended.wait(timeout: .now() + 5) == .success)
+        return (r, accepted.withLock { ok })
+    }
+
+    @Test func aResponseBeforeTheEndOfTheBodyIsNotATrailerError() {
+        let (r, accepted) = endLate(server.url("/early/413"))
+        #expect(accepted)
+        #expect(r.error == GAB_OK && r.status == 413 && r.text == "early", "\(r.message)")
+    }
+
+    @Test func trailersOfABodyDroppedByA303AreDroppedToo() {
+        let (r, accepted) = endLate(server.url("/early/303"))
+        #expect(accepted)
+        #expect(r.error == GAB_OK && r.text == "GET" && r.metrics.redirects == 1, "\(r.message)")
+    }
+
     @Test func bodyIsSentOverHTTP2() {
         let tls = TestServer(tls: true, http2: true)
         let client = Client(caFile: Resources.path("test-ca.pem"))

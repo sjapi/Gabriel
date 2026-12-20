@@ -711,6 +711,15 @@ static void serve(conn *c) {
         size_t cl_len = 0, body_len = 0;
         const char *cl = header_value(headers, "Content-Length", &cl_len);
         if (cl) body_len = (size_t)strtoull(cl, NULL, 10);
+        if (!strncmp(path, "/early/", 7)) { /* answers before reading the request body */
+            int code = atoi(path + 7);
+            free(head);
+            bool sent = respond(c, code, code >= 300 && code < 400 ? "Location: /method\r\n" : NULL, "early", 5, true,
+                                false) &&
+                        sleep_ms(c->server, 200) && conn_write(c, "early", 5);
+            while (sent && fill(c)) c->len = 0; /* the body, until the client closes */
+            return;
+        }
         size_t ex_len = 0;
         if (header_value(headers, "Expect", &ex_len)) conn_write(c, "HTTP/1.1 100 Continue\r\n\r\n", 25);
 

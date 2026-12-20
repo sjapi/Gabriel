@@ -141,6 +141,7 @@ typedef struct transfer {
     bool send_paused;               /* stream_read paused curl's sending */
     uint64_t wanted;                /* offset last passed to on_body_wanted, NO_OFFSET for none */
     bool trailers_sent;             /* curl took the stream's trailers */
+    bool stream_eof;                /* stream_read handed curl the end of the body */
 
     /* guarded by the client lock */
     bool pause_requested;           /* gab_client_pause_response: deliver no more of the body */
@@ -913,7 +914,10 @@ static size_t stream_read(char *buf, size_t size, size_t count, void *user) {
     bool empty = t->stream_length == 0, ended = t->stream_ended;
     uint64_t offset = t->stream_offset;
     pthread_mutex_unlock(&c->lock);
-    if (!n && ended) return 0; /* the end of the body; curl asks for the trailers next */
+    if (!n && ended) { /* the end of the body; curl asks for the trailers next */
+        t->stream_eof = true;
+        return 0;
+    }
     if (empty && !ended && t->wanted != offset) {
         t->wanted = offset;
         t->callbacks.on_body_wanted(t->callbacks.context, t->id, offset);
@@ -936,6 +940,7 @@ static void stream_rewind(transfer *t, uint64_t offset) {
     pthread_mutex_unlock(&c->lock);
     t->wanted = NO_OFFSET;
     t->trailers_sent = false;
+    t->stream_eof = false;
 }
 
 static int stream_seek(void *user, curl_off_t offset, int origin) {
@@ -958,12 +963,14 @@ static int stream_send_trailers(struct curl_slist **list, void *user) {
     return CURL_TRAILERFUNC_OK;
 }
 
-/* Whether the caller ended the body with trailers that curl did not send: it sends them
- * only after a chunked body, so not over HTTP/2 or HTTP/3. */
+/* Whether curl read the end of a body that the caller ended with trailers, and did not send
+ * them: it sends them only after a chunked body, so not over HTTP/2 or HTTP/3. Not when the
+ * response came before curl read the end of the body (an early 413, say): then the rest of
+ * the body was not sent either, and the response says why. */
 static bool stream_trailers_lost(transfer *t) {
     gab_client *c = t->client;
     pthread_mutex_lock(&c->lock);
-    bool lost = t->stream_trailers != NULL && !t->trailers_sent;
+    bool lost = t->stream_eof && t->stream_trailers != NULL && !t->trailers_sent;
     pthread_mutex_unlock(&c->lock);
     return lost;
 }
@@ -1392,9 +1399,11 @@ static void follow_redirect(gab_client *c, transfer *t) {
         t->method = strdup("GET");
         t->has_body = false; /* t->body stays allocated until t is freed */
         t->body_dropped = true;
-        if (t->has_stream) { /* the caller may still write: drop it */
+        if (t->has_stream) { /* the caller may still write: drop it, with trailers it gave */
             pthread_mutex_lock(&c->lock);
             t->stream_dropped = true;
+            curl_slist_free_all(t->stream_trailers);
+            t->stream_trailers = NULL;
             pthread_mutex_unlock(&c->lock);
         }
         curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, NULL);
