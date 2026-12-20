@@ -1040,13 +1040,13 @@ static void configure(gab_client *c, transfer *t) {
     if (c->ca_file) curl_easy_setopt(e, CURLOPT_CAINFO, c->ca_file); /* replaces the system store */
     else curl_easy_setopt(e, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
     if (c->pin) curl_easy_setopt(e, CURLOPT_PINNEDPUBLICKEY, c->pin);
-    if (t->tls_min || t->tls_max) {
-        long max = t->tls_max == GAB_TLS_1_2   ? CURL_SSLVERSION_MAX_TLSv1_2
-                   : t->tls_max == GAB_TLS_1_3 ? CURL_SSLVERSION_MAX_TLSv1_3
-                                               : CURL_SSLVERSION_MAX_DEFAULT;
+    /* Set only when it differs from curl's default (TLS 1.2, no highest, which is 1.3): curl
+       reuses a connection only for a request with the same setting, so a request that spells
+       out the defaults shares connections with those that do not. */
+    if (t->tls_min == GAB_TLS_1_3 || t->tls_max == GAB_TLS_1_2)
         curl_easy_setopt(e, CURLOPT_SSLVERSION,
-                         (t->tls_min == GAB_TLS_1_3 ? CURL_SSLVERSION_TLSv1_3 : CURL_SSLVERSION_TLSv1_2) | max);
-    }
+                         (t->tls_min == GAB_TLS_1_3 ? CURL_SSLVERSION_TLSv1_3 : CURL_SSLVERSION_TLSv1_2) |
+                             (t->tls_max == GAB_TLS_1_2 ? CURL_SSLVERSION_MAX_TLSv1_2 : CURL_SSLVERSION_MAX_NONE));
     curl_easy_setopt(e, CURLOPT_HTTPHEADER, t->request_headers);
 
     if (t->ws) {

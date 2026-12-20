@@ -92,10 +92,13 @@ import Testing
     @Test func requestChoosesItsTLSVersions() {
         let client = Client(caFile: Resources.path("test-ca.pem"))
         #expect(client.fetch(server.url("/tls")).text == "TLSv1.3")
+        // the defaults spelled out are the defaults: the connection is reused
+        let spelledOut = client.fetch(server.url("/tls"), tls: (GAB_TLS_1_2, GAB_TLS_1_3))
+        #expect(spelledOut.text == "TLSv1.3" && spelledOut.metrics.reused_connection)
         #expect(client.fetch(server.url("/tls"), tls: (GAB_TLS_DEFAULT, GAB_TLS_1_2)).text == "TLSv1.2")
         #expect(client.fetch(server.url("/tls"), tls: (GAB_TLS_1_2, GAB_TLS_1_2)).text == "TLSv1.2")
         #expect(client.fetch(server.url("/tls"), tls: (GAB_TLS_1_3, GAB_TLS_DEFAULT)).text == "TLSv1.3")
-        // a connection is reused only by a request that allows its version
+        // a connection is reused only by a request with the same lowest and highest versions
         #expect(server.connections == 3)
     }
 
