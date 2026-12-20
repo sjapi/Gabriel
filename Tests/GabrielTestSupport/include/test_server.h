@@ -33,6 +33,7 @@
  *   /auth/<token>      200 with "Authorization: Bearer <token>", otherwise 401
  *   /flaky/<key>/<n>   503 for the first n requests with that key (0-63), then 200 "attempt <i>"
  *   /retry-after/<key>/<s>  first request 429 with Retry-After: <s>, then 200
+ *   /seen/<key>/<ms>   counts the request under its key (0-63) at once, waits ms, then "ok"
  *   /json              {"id":42,"full_name":"Anna","created_at":"2026-12-05T10:00:00Z"}
  *   /ws?...            WebSocket echo over HTTP/1.1; options (ping, headers, fragments,
  *                      close=<code>, silent, slow, drop, noread, deaf,

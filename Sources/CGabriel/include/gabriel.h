@@ -126,6 +126,18 @@ typedef struct gab_request {
                                           Content-* headers; other redirects send the method and the body
                                           again, also to another origin. A request to an https URL never
                                           follows one to http: it fails with GAB_ERR_PROTOCOL */
+    const char *body_file;           /**< path of a regular file to send as the body in place of body, or
+                                          NULL. It must be local, not a placeholder of a file in the cloud
+                                          (iCloud Drive), because it is read on the client's network thread.
+                                          It is opened when the request starts (gab_client_start returns 0
+                                          when it cannot be, when it is such a placeholder, when body is set
+                                          too, or for HEAD), and read
+                                          in pieces while it is sent, so it is never held in memory. Its
+                                          size is taken then: the file must not change while it is sent;
+                                          a read that fails, or a file that got shorter, fails the request
+                                          with GAB_ERR_INTERNAL.
+                                          Sent again from its start after a redirect that keeps the body.
+                                          gab_ws_open refuses it */
 } gab_request;
 
 /** A request with no body, a 60 s timeout and up to 10 redirects. */
@@ -162,6 +174,11 @@ typedef struct gab_callbacks {
     void (*on_data)(void *context, const void *data, size_t length);
     /** Always called exactly once, last. message is a readable detail or "". */
     void (*on_complete)(void *context, gab_error error, const char *message, const gab_metrics *metrics);
+    /** Optional, NULL: none. Body bytes sent so far, of total, each time more are sent; sent
+     *  reaches total only once the whole body is sent, so not when the server answers (413,
+     *  a redirect that drops the body) before. A redirect that sends the body again, or a
+     *  request sent again on a new connection (HTTP/2 REFUSED_STREAM, say), starts again from 0. */
+    void (*on_upload_progress)(void *context, uint64_t sent, uint64_t total);
 } gab_callbacks;
 
 /** Starts a request. Returns 0 without calling any callback when the client,
@@ -174,6 +191,16 @@ gab_task gab_client_start(gab_client *client, const gab_request *request, const 
 /** Cancels a running request; its on_complete follows with GAB_ERR_CANCELLED.
  *  Returns false when the task is unknown or already finished. */
 bool gab_client_cancel(gab_client *client, gab_task task);
+
+/** Call when the network the client's connections use is gone, as when an iPhone leaves
+ *  Wi-Fi for cellular: such a connection often says nothing, so a request on it would
+ *  wait for its whole timeout. Every running request fails with GAB_ERR_RECEIVE and the
+ *  message "the network changed", every WebSocket closes with GAB_ERR_RECEIVE and code
+ *  1006, and every connection is closed. The TLS session cache is dropped too, so the
+ *  next connection to each server does a full handshake. Requests started later open new connections;
+ *  one started at about the same moment may still fail with the others. Thread-safe;
+ *  returns at once, the callbacks follow on the network thread. */
+void gab_client_reset_connections(gab_client *client);
 
 /* ---- WebSockets --------------------------------------------------------- */
 
@@ -241,7 +268,7 @@ bool gab_ws_close(gab_client *client, gab_task ws, int code, const char *reason)
 /** Short name of an error, such as "timeout". */
 const char *gab_error_name(gab_error error);
 
-/** "Gabriel/0.3.0 libcurl/x.y.z OpenSSL/x.y.z ... nghttp2/x.y.z ngtcp2/x.y.z nghttp3/x.y.z" */
+/** "Gabriel/0.4.0 libcurl/x.y.z OpenSSL/x.y.z ... nghttp2/x.y.z ngtcp2/x.y.z nghttp3/x.y.z" */
 const char *gab_version(void);
 
 #ifdef __cplusplus

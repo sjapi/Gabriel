@@ -251,6 +251,11 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
         snprintf(out, sizeof out, "attempt %u", n);
         return respond_text(c, n <= (unsigned)arg ? 503 : 200, out, head);
     }
+    if (sscanf(path, "/seen/%d/%d", &key, &arg) == 2 && key >= 0 && key < 64) {
+        atomic_fetch_add(&c->server->hits[key], 1); /* tells the test the request has arrived */
+        if (!sleep_ms(c->server, arg)) return false;
+        return respond_text(c, 200, "ok", head);
+    }
     if (sscanf(path, "/retry-after/%d/%d", &key, &arg) == 2 && key >= 0 && key < 64) {
         if (atomic_fetch_add(&c->server->hits[key], 1) == 0) {
             char extra[64];
@@ -578,6 +583,12 @@ static void ws_loop(conn *c, const char *path, const char *headers) {
     }
     c->slow = strstr(query, "slow") != NULL;
     c->slow_start = now_seconds();
+    if (c->slow) {
+        /* a small, fixed receive buffer: the kernel grows it to megabytes on loopback, and
+           a PING queued behind that much data would reach the reader seconds late */
+        int size = 64 << 10;
+        setsockopt(c->fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
+    }
     bool silent = strstr(query, "silent") != NULL, deaf = strstr(query, "deaf") != NULL;
     int close_code = 0;
     const char *cl = strstr(query, "close=");

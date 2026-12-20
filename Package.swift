@@ -6,14 +6,14 @@ import PackageDescription
 // attached to the GitHub release (scripts/release.sh builds them and writes these lines).
 // A checkout with Artifacts/ (scripts/build-deps.sh) uses those instead;
 // GABRIEL_LOCAL_DEPS=1 or =0 forces one or the other.
-let depsVersion = "0.3.0"
+let depsVersion = "0.4.0"
 let depsChecksums = [
-    "CCurlNoHTTP3": "89dcd1a70ee759ddc08e27af44d7f6a4e366156ad3b577166211b87727d3d04d",
-    "CCurl": "8019c89f51c1fdaf337dac473be3bff3b58ce7d366342c87523098f4059d4887",
-    "COpenSSL": "920e70e6bf08d0c873ff859064d2ba5ac2fd1557afc3d86f849d1cc23dc21fd4",
-    "CNghttp2": "2f936ac51cfaa0fac8d8970659b8db9b41bcaeaec7c5c744727de4d9330b6ee2",
-    "CNgtcp2": "a0b7127d276aed752cfe1ce158fe2312915b938f99c40ce69eaab39af2e55c4e",
-    "CNghttp3": "bc4b5e3f7476e4ed340ee502db2ce32d2005ec11d8864d34b23de6a4ff188575",
+    "CCurlNoHTTP3": "2253eceec31c752716a6d884d5241b4b854b9aece96cf729e58b331b5117860d",
+    "CCurl": "c4a949c452f68d527971f87826ccabd0c9cca5465ad57da2ee55e964577601d5",
+    "COpenSSL": "80ddab3aa8c3eb311d0a158dbdb0df2159ba804f749971b70a33788a5e4c37bb",
+    "CNghttp2": "30fa9697fb080ead1a0ea38238a372c1783a1578cabbd6537960e774751b9053",
+    "CNgtcp2": "686686d6572758ba1ad6b6aefde3d5089c4bd8bb345dfc1b1bb48737c4adbfba",
+    "CNghttp3": "530fb18e69f1837fc2ed9160d4d7bd8abdc4e0847e885b8a690bba0f5d91d82c",
 ]
 let localDeps = switch ProcessInfo.processInfo.environment["GABRIEL_LOCAL_DEPS"] {
 case "1": true

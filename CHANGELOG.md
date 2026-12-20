@@ -12,6 +12,54 @@ fixes without breaking changes.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-21
+
+This release is 0.4.0, not 0.3.1: the changes below under "Changed" can
+break code that built with 0.3.0.
+
+### Added
+
+- Uploads: `Gabriel.upload(_:method:query:body:headers:progress:)` sends a body
+  and reports progress as its bytes go out. The new body `.file(_:contentType:)`
+  sends a file read from disk in pieces, with every verb, so a large video does
+  not need its size in memory. Low level: `Request.bodyFile` and
+  `data(for:uploadProgress:)`. See the article "Downloads and Uploads".
+- Each client watches the network and closes its connections when the network,
+  or an interface they may use (one that was the preferred one), is gone, as
+  when an iPhone leaves Wi-Fi for cellular. Before, a request on such a
+  connection waited for its whole timeout (60 s by default). Requests in flight fail with `.receive`, and the safe ones
+  are retried on a new connection. Open WebSockets close too, with kind
+  `.receive` and code 1006. The saved TLS sessions are dropped as well, so the
+  next connection to each server does a full TLS handshake.
+- C: `gab_client_reset_connections` closes every connection after the network is
+  gone, so that a request does not wait for its whole timeout on a connection
+  that says nothing. Running requests fail with `GAB_ERR_RECEIVE`, and
+  WebSockets close with `GAB_ERR_RECEIVE` and code 1006. The TLS session cache
+  is dropped, so the next connection does a full handshake.
+- C: `gab_request.body_file` sends a file as the body. It is read from disk in
+  pieces while it is sent, so a large upload does not need its size in memory.
+  `gab_callbacks.on_upload_progress` reports the body bytes sent, for a file or
+  a body in memory.
+
+### Changed
+
+- `Gabriel.Body` has a new case, `.file`: a `switch` over it with no `default`
+  needs one more case.
+- C: two structs have a new last field, so build again against the new header:
+  both are larger. `gab_request` has `body_file`; code that starts from
+  `gab_request_make()`, or sets the fields by name, builds as before, and Swift
+  code that calls the memberwise `gab_request(...)` init needs `body_file: nil`.
+  `gab_callbacks` has `on_upload_progress`; code that sets the fields by name,
+  or starts from `{0}`, builds as before, and Swift code that calls the
+  memberwise `gab_callbacks(...)` init needs `on_upload_progress: nil`.
+
+### Known issues
+
+- Still with curl 8.24.0: an HTTP/3 connection whose first QUIC address fails
+  makes one extra full TLS handshake instead of resuming the session. Requests
+  still work. [curl#24405](https://github.com/curl/curl/issues/24405),
+  [#36](https://github.com/sjapi/Gabriel/issues/36).
+
 ## [0.3.0] - 2026-12-13
 
 This release is 0.3.0, not 0.2.1: the changes below under "Changed" can
@@ -198,7 +246,8 @@ First release.
 - Documentation at https://sjapi.github.io/Gabriel/ and benchmarks against
   URLSession in [Benchmarks](Benchmarks/README.md).
 
-[Unreleased]: https://github.com/sjapi/Gabriel/compare/0.3.0...HEAD
+[Unreleased]: https://github.com/sjapi/Gabriel/compare/0.4.0...HEAD
+[0.4.0]: https://github.com/sjapi/Gabriel/compare/0.3.0...0.4.0
 [0.3.0]: https://github.com/sjapi/Gabriel/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/sjapi/Gabriel/compare/0.1.0...0.2.0
 [0.1.0]: https://github.com/sjapi/Gabriel/releases/tag/0.1.0

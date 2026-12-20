@@ -121,10 +121,11 @@ extension Gabriel {
     }
 
     /// Low level: opens a WebSocket with the request as is (`ws`, `wss`, `http` or
-    /// `https` URL; method and body are ignored). No base URL, auth or hooks.
+    /// `https` URL; method and body are ignored, a ``Gabriel/Request/bodyFile`` throws
+    /// `.invalidArgument`). No base URL, auth or hooks.
     public func webSocket(for request: Request) async throws -> WebSocket {
         try Task.checkCancellation()
-        try validate(request, method: false)
+        try validate(request, webSocket: true)
         let connection = SocketConnection(client: try client())
         let response = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in

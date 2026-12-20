@@ -14,7 +14,7 @@ libcurl, OpenSSL, nghttp2, ngtcp2 and nghttp3, built from pinned sources.
 
 - HTTP/1.1, HTTP/2 and WebSockets, and HTTP/3 (QUIC) when you ask for it
 - TLS checked with the system trust store, plus optional certificate pinning
-- Retries, token refresh, JSON, multipart, downloads with progress, server-sent events
+- Retries, token refresh, JSON, multipart, uploads and downloads with progress, server-sent events
 - A daily CVE check of every bundled library
 - About 3.4 MB in an iOS app (1.6 MB compressed)
 
@@ -26,7 +26,7 @@ In Xcode: File > Add Package Dependencies, `https://github.com/sjapi/Gabriel`.
 In `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.3.0")),
+.package(url: "https://github.com/sjapi/Gabriel", .upToNextMinor(from: "0.4.0")),
 .product(name: "GabrielNet", package: "Gabriel"),   // or "CGabriel" for the C API
 ```
 
