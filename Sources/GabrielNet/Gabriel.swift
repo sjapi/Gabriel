@@ -140,7 +140,8 @@ public final class Gabriel: @unchecked Sendable {
     /// with a control character other than tab, or a blank `Host`, `Content-Length` or
     /// `Transfer-Encoding`. Runs before a stub transport as well, so
     /// tests catch what would fail on the network. WebSockets ignore the method and
-    /// refuse a body file.
+    /// refuse a body file. A body file that is not on the device (dataless, as an
+    /// iCloud file not downloaded yet) is refused too.
     func validate(_ request: Request, webSocket: Bool = false) throws {
         if webSocket, request.bodyFile != nil {
             throw Error(.invalidArgument, "a WebSocket cannot send a body file")
