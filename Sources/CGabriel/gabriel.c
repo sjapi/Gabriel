@@ -1250,6 +1250,16 @@ static CURLM *http_multi(const gab_client *c) {
     return m;
 }
 
+/* Frees a multi handle without waiting for its resolver threads. curl_multi_cleanup joins
+ * them, and a getaddrinfo on a network that is gone can hang for a long time, holding up
+ * the network thread. With CURLMOPT_QUICK_EXIT curl detaches them instead: each one frees
+ * its own state when getaddrinfo returns, and touches nothing of the multi. */
+static void multi_cleanup_now(CURLM *m) {
+    if (!m) return;
+    curl_multi_setopt(m, CURLMOPT_QUICK_EXIT, 1L);
+    curl_multi_cleanup(m);
+}
+
 /* Fails every running request and WebSocket, then closes every connection by replacing
  * both multi handles (curl cannot close only its idle connections). Other threads call
  * curl_multi_wakeup(c->multi) only with the lock held, so the swap is safe. */
@@ -1263,9 +1273,9 @@ static void reset_connections(gab_client *c) {
         /* a request queued since this loop took the queue woke the old multi: wake the new one */
         curl_multi_wakeup(fresh);
         pthread_mutex_unlock(&c->lock);
-        curl_multi_cleanup(old);
+        multi_cleanup_now(old);
     }
-    curl_multi_cleanup(c->ws_multi); /* made again for the next WebSocket */
+    multi_cleanup_now(c->ws_multi); /* made again for the next WebSocket */
     c->ws_multi = NULL;
 }
 
