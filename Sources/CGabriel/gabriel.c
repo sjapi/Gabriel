@@ -1244,9 +1244,21 @@ static transfer *find_running(gab_client *c, gab_task id) {
 
 /* ---- network thread --------------------------------------------------------- */
 
+/* Frees a multi handle without waiting for its resolver threads. curl_multi_cleanup joins
+ * them, and a getaddrinfo on a network that is gone can hang for a long time, holding up
+ * the network thread. With CURLMOPT_QUICK_EXIT curl detaches them instead: each one frees
+ * its own state when getaddrinfo returns, and touches nothing of the multi. */
+static void multi_cleanup_now(CURLM *m) {
+    if (!m) return;
+    curl_multi_setopt(m, CURLMOPT_QUICK_EXIT, 1L);
+    curl_multi_cleanup(m);
+}
+
+/* Does not wait for resolver threads either, so gab_client_destroy (often on the main
+ * thread) cannot block on a getaddrinfo: the detached threads free themselves. */
 static void client_free(gab_client *c) {
-    curl_multi_cleanup(c->multi);
-    curl_multi_cleanup(c->ws_multi);
+    multi_cleanup_now(c->multi);
+    multi_cleanup_now(c->ws_multi);
     pthread_mutex_destroy(&c->lock);
     free(c->live);
     free(c->cancels);
@@ -1261,16 +1273,6 @@ static CURLM *http_multi(const gab_client *c) {
     CURLM *m = curl_multi_init();
     if (m) curl_multi_setopt(m, CURLMOPT_MAX_HOST_CONNECTIONS, c->max_connections_per_host);
     return m;
-}
-
-/* Frees a multi handle without waiting for its resolver threads. curl_multi_cleanup joins
- * them, and a getaddrinfo on a network that is gone can hang for a long time, holding up
- * the network thread. With CURLMOPT_QUICK_EXIT curl detaches them instead: each one frees
- * its own state when getaddrinfo returns, and touches nothing of the multi. */
-static void multi_cleanup_now(CURLM *m) {
-    if (!m) return;
-    curl_multi_setopt(m, CURLMOPT_QUICK_EXIT, 1L);
-    curl_multi_cleanup(m);
 }
 
 /* Fails every running request and WebSocket, then closes every connection by replacing
