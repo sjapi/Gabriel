@@ -13,7 +13,7 @@ for known vulnerabilities; see [SECURITY.md](SECURITY.md).
 | openssl | `openssl-4.1.1` (`e6d19b7`) | Apache License 2.0 | [Vendor/openssl/LICENSE.txt](Vendor/openssl/LICENSE.txt) |
 | nghttp2 | `v1.71.0` (`80dcb81`) | MIT | [Vendor/nghttp2/COPYING](Vendor/nghttp2/COPYING) |
 | ngtcp2 | `v1.26.0` (`6a22a4d`) | MIT | [Vendor/ngtcp2/COPYING](Vendor/ngtcp2/COPYING) |
-| nghttp3 | `v1.19.0` (`dc83309`) | MIT | [Vendor/nghttp3/COPYING](Vendor/nghttp3/COPYING) |
+| nghttp3 | `v1.20.0` (`e06a4e9`) | MIT | [Vendor/nghttp3/COPYING](Vendor/nghttp3/COPYING) |
 | sfparse (inside nghttp3) | `4b313cf` | MIT | [Vendor/nghttp3/lib/sfparse/COPYING](Vendor/nghttp3/lib/sfparse/COPYING) |
 
 ## curl
