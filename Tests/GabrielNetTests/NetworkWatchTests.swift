@@ -22,35 +22,53 @@ func resetOnceOnTheWire(_ server: Server, _ api: Gabriel) {
     let cellular = Snapshot(satisfied: true, interfaces: ["pdp_ip0"])
     let none = Snapshot(satisfied: false, interfaces: [])
 
+    /// Feeds the snapshots in order, from nothing seen; returns whether each one resets.
+    func resets(_ snapshots: [Snapshot]) -> [Bool] {
+        var seen: Set<String> = []
+        return snapshots.map { NetworkWatch.connectionsLost(seen: &seen, now: $0) }
+    }
+
     @Test func leavingWiFiForCellularLosesTheConnections() {
-        #expect(NetworkWatch.connectionsLost(from: wifi, to: cellular))
+        #expect(resets([wifi, cellular]) == [false, true])
     }
 
     @Test func losingEveryNetworkLosesTheConnections() {
-        #expect(NetworkWatch.connectionsLost(from: wifi, to: none))
-        #expect(NetworkWatch.connectionsLost(from: cellular, to: none))
+        #expect(resets([wifi, none]) == [false, true])
+        #expect(resets([cellular, none]) == [false, true])
     }
 
-    @Test func aBriefChangeOnTheSameInterfaceKeepsTheConnections() {
-        let reordered = Snapshot(satisfied: true, interfaces: ["en0"])
-        #expect(!NetworkWatch.connectionsLost(from: wifi, to: reordered))
+    @Test func losingAnInterfaceThatIsNotThePreferredOneLosesTheConnections() {
+        // a connection made on cellular before Wi-Fi came stays on cellular
+        let wifiOnly = Snapshot(satisfied: true, interfaces: ["en0"])
+        #expect(resets([wifi, wifiOnly]) == [false, true])
+        #expect(resets([cellular, wifi, wifiOnly]) == [false, false, true])
     }
 
     @Test func joiningWiFiKeepsTheCellularConnections() {
-        let both = Snapshot(satisfied: true, interfaces: ["en0", "pdp_ip0"])
-        #expect(!NetworkWatch.connectionsLost(from: cellular, to: both))
+        #expect(resets([cellular, wifi]) == [false, false])
+    }
+
+    @Test func anInterfaceSeenSinceTheLastResetCountsAfterItIsNoLongerPreferred() {
+        // joined Wi-Fi, then left it: connections made on Wi-Fi in between are lost
+        #expect(resets([cellular, wifi, cellular]) == [false, false, true])
+    }
+
+    @Test func leavingWiFiAgainAfterAResetLosesTheConnectionsAgain() {
+        // after the reset on cellular, Wi-Fi coming back changes nothing; leaving it again resets
+        #expect(resets([wifi, cellular, cellular, wifi, cellular]) == [false, true, false, false, true])
     }
 
     @Test func aVPNOnTopKeepsTheConnectionsAndItsEndLosesThem() {
-        let vpn = Snapshot(satisfied: true, interfaces: ["utun3", "en0"])
-        #expect(!NetworkWatch.connectionsLost(from: wifi, to: vpn))
-        #expect(NetworkWatch.connectionsLost(from: vpn, to: wifi))
+        let vpn = Snapshot(satisfied: true, interfaces: ["utun3", "en0", "pdp_ip0"])
+        #expect(resets([wifi, vpn, wifi]) == [false, false, true])
     }
 
     @Test func theFirstUpdateAndComingBackAfterNoNetworkLoseNothing() {
-        #expect(!NetworkWatch.connectionsLost(from: nil, to: wifi))
-        #expect(!NetworkWatch.connectionsLost(from: none, to: wifi))
-        #expect(!NetworkWatch.connectionsLost(from: wifi, to: wifi))
+        #expect(resets([wifi]) == [false])
+        #expect(resets([none, wifi]) == [false, false])
+        #expect(resets([wifi, none, wifi]) == [false, true, false])
+        #expect(resets([wifi, wifi]) == [false, false])
+        #expect(resets([none, none]) == [false, false])
     }
 
     @Test func aGETInFlightWhenTheNetworkIsGoneIsRetriedOnANewConnection() async throws {

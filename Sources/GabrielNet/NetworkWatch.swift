@@ -15,20 +15,32 @@ final class NetworkWatch: @unchecked Sendable {
         var interfaces: [String]
     }
 
-    /// Whether connections made on `old` cannot work on `new`. Only a lost interface or a
-    /// lost network counts: gateways and addresses change for a moment too often (router
-    /// adverts, DHCP renewals), and a reset fails uploads in flight. Moving to another
-    /// Wi-Fi network drops the interface for a moment, which counts.
-    static func connectionsLost(from old: Snapshot?, to new: Snapshot) -> Bool {
-        guard let old, old.satisfied else { return false }   // nothing to lose, or already reset
-        guard new.satisfied, let primary = old.interfaces.first else { return true }
-        return !new.interfaces.contains(primary)
+    /// Whether connections made since the last reset cannot all work on `now`, given the
+    /// interfaces `seen` since then (or since the start); updates `seen`. A connection
+    /// may use any interface seen in that time, not only the preferred one, so losing any
+    /// of them counts, as does losing the network. An interface that is only added
+    /// counts not: connections on the others still work. Gateways and addresses do not
+    /// count either: they change for a moment too often (router adverts, DHCP renewals),
+    /// and a reset fails uploads in flight. Moving to another Wi-Fi network drops the
+    /// interface for a moment, which counts.
+    static func connectionsLost(seen: inout Set<String>, now: Snapshot) -> Bool {
+        guard now.satisfied else {
+            defer { seen = [] }   // nothing is left to lose until the network is back
+            return !seen.isEmpty
+        }
+        let current = Set(now.interfaces)
+        if seen.isSubset(of: current) {
+            seen.formUnion(current)
+            return false
+        }
+        seen = current   // after the reset, connections are made only on these
+        return true
     }
 
     private let monitor = NWPathMonitor()
     private let lock = NSLock()
     private var client: OpaquePointer?
-    private var last: Snapshot?
+    private var seen: Set<String> = []   // interfaces seen since the last reset
 
     init(client: OpaquePointer) {
         self.client = client
@@ -46,8 +58,7 @@ final class NetworkWatch: @unchecked Sendable {
         let now = Snapshot(satisfied: path.status == .satisfied,
                            interfaces: path.availableInterfaces.map(\.name))
         lock.withLock {
-            defer { last = now }
-            if let client, Self.connectionsLost(from: last, to: now) { gab_client_reset_connections(client) }
+            if Self.connectionsLost(seen: &seen, now: now), let client { gab_client_reset_connections(client) }
         }
     }
 }

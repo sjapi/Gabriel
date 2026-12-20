@@ -63,8 +63,9 @@ try await api.post("orders", body: .json(order), headers: ["Idempotency-Key": or
 
 A connection often says nothing when its network is gone, as when an iPhone
 leaves Wi-Fi for cellular, so a request on it would wait for its whole timeout.
-Each client watches the network and, when the one its connections use is gone,
-closes them all. Requests in flight then fail with `.receive` and the message
+Each client watches the network and, when the network or an interface its
+connections may use is gone (any seen since the last such reset, not only the
+preferred one), closes them all. Requests in flight then fail with `.receive` and the message
 "the network changed", and the safe ones are retried as above, on a new
 connection. Joining Wi-Fi while on cellular, or a VPN coming up, closes
 nothing: the old connections still work. C: `gab_client_reset_connections`.
