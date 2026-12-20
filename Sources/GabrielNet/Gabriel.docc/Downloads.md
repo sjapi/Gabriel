@@ -32,7 +32,9 @@ try await api.upload("videos", body: .file(video, contentType: "video/mp4")) { s
 
 `.file` works with every verb, also without progress:
 `try await api.put("avatar", body: .file(photo, contentType: "image/jpeg"))`.
-The file must not change while it is sent. Uploads have the client's timeout,
+The file must be local and must not change while it is sent. It is read on the
+client's network thread, so a file in iCloud Drive that is not downloaded yet
+throws `.invalidArgument`: download it first. Uploads have the client's timeout,
 and are retried like other requests: only with an idempotent method, such as
 PUT, or an `Idempotency-Key` header. A retry, or a redirect that sends the body
 again, starts the progress again from 0. The progress closure runs on the

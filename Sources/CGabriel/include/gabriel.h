@@ -127,8 +127,11 @@ typedef struct gab_request {
                                           again, also to another origin. A request to an https URL never
                                           follows one to http: it fails with GAB_ERR_PROTOCOL */
     const char *body_file;           /**< path of a regular file to send as the body in place of body, or
-                                          NULL. It is opened when the request starts (gab_client_start
-                                          returns 0 when it cannot be, when body is set too, or for HEAD), and read
+                                          NULL. It must be local, not a placeholder of a file in the cloud
+                                          (iCloud Drive), because it is read on the client's network thread.
+                                          It is opened when the request starts (gab_client_start returns 0
+                                          when it cannot be, when it is such a placeholder, when body is set
+                                          too, or for HEAD), and read
                                           in pieces while it is sent, so it is never held in memory. Its
                                           size is taken then: the file must not change while it is sent;
                                           a read that fails, or a file that got shorter, fails the request

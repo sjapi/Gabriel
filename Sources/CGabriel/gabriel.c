@@ -1508,6 +1508,21 @@ static struct curl_slist *header_list(const gab_request *request, bool *has_cont
     return list;
 }
 
+/* Whether a file's data is not on the device, as for an iCloud file not downloaded yet. */
+static bool stat_dataless(const struct stat *st) {
+#ifdef SF_DATALESS
+    return (st->st_flags & SF_DATALESS) != 0;
+#else
+    (void)st;
+    return false;
+#endif
+}
+
+static bool is_dataless(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && stat_dataless(&st);
+}
+
 /* Hands a new transfer to the network thread; returns its id, or 0 when the client is stopping. */
 static gab_task enqueue(gab_client *c, transfer *t) {
     pthread_mutex_lock(&c->lock);
@@ -1545,10 +1560,15 @@ gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_c
     t->callbacks = *callbacks;
     if (request->body_file) {
         struct stat st;
-        /* O_NONBLOCK: opening a FIFO would wait for a writer; only regular files are sent */
+        /* O_NONBLOCK: opening a FIFO would wait for a writer; only regular files are sent.
+           A dataless file (an iCloud placeholder) is refused before it is opened: the network
+           thread reads it, and a read that waits for a download would hold up every transfer */
         bool head = request->method && !strcmp(request->method, "HEAD");
-        int fd = request->body || head ? -1 : open(request->body_file, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-        if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (uintmax_t)st.st_size > SIZE_MAX) {
+        int fd = request->body || head || is_dataless(request->body_file)
+                     ? -1
+                     : open(request->body_file, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (uintmax_t)st.st_size > SIZE_MAX ||
+            stat_dataless(&st)) {
             if (fd >= 0) close(fd);
             transfer_free(t);
             return 0;

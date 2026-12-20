@@ -148,6 +148,11 @@ public final class Gabriel: @unchecked Sendable {
             guard file.isFileURL, type == .typeRegular, FileManager.default.isReadableFile(atPath: file.path) else {
                 throw Error(.invalidArgument, "cannot read the body file \(file.path)")
             }
+            // the network thread reads the file: a download on that read would hold up every request
+            var info = stat()
+            if stat(file.path, &info) == 0, info.st_flags & UInt32(SF_DATALESS) != 0 {
+                throw Error(.invalidArgument, "the body file \(file.path) is not on the device (download it first)")
+            }
         }
         if let agent = configuration.userAgent, !isFieldValue(agent) {
             throw Error(.invalidArgument, "the user agent holds a control character")
@@ -248,10 +253,11 @@ extension Gabriel {
         /// Request body; nil sends none.
         public var body: Data?
         /// A file sent as the body in place of ``body``, read from disk in pieces while it
-        /// is sent, so it is never held in memory. It must be a regular file that does not
-        /// change while it is sent; a read that fails, or a file that got shorter, throws
-        /// `.internal`. Setting both this and ``body``, or this with HEAD,
-        /// throws `.invalidArgument`.
+        /// is sent, so it is never held in memory. It must be a local regular file that does
+        /// not change while it is sent. It is read on the client's network thread, so a file
+        /// in iCloud Drive that is not downloaded yet throws `.invalidArgument`. A read that
+        /// fails, or a file that got shorter, throws `.internal`. Setting both this and
+        /// ``body``, or this with HEAD, throws `.invalidArgument`.
         public var bodyFile: URL?
         /// Whole transfer, seconds; 0 means no limit.
         public var timeout: TimeInterval = 60
