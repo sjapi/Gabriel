@@ -209,9 +209,10 @@ typedef struct gab_callbacks {
     /** Needed with body_stream, NULL otherwise. Curl has taken every body byte written so far
      *  and can take more, or asks for bytes and none are written: write the body from offset,
      *  with gab_client_write_body (or end it). One write at a time, each followed by this call,
-     *  keeps the bytes held in memory to about one write (backpressure). Not called twice for
-     *  the same offset in a row. An offset below the bytes already written means the body must
-     *  be sent again from there, which is always 0: after a redirect that keeps it, or when curl
+     *  keeps the bytes held in memory to about one write (backpressure). Called twice in a row
+     *  for the same offset only when the body must be sent again. An offset below the bytes
+     *  already written, or any call after the body was ended (even an empty body, ended at 0),
+     *  means the body must be sent again from 0: after a redirect that keeps it, or when curl
      *  sends the request again on a new connection. The first call can come before gab_client_start
      *  returns: write to the task passed here, not to the one gab_client_start returns. */
     void (*on_body_wanted)(void *context, gab_task task, uint64_t offset);
