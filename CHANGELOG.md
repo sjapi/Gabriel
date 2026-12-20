@@ -23,10 +23,11 @@ fixes without breaking changes.
   trailers are dropped as before.
 - C: request bodies written while the request runs. With `gab_request.body_stream`,
   `gab_callbacks.on_body_wanted` asks for the bytes from an offset (with the task,
-  as it can come before `gab_client_start` returns), and `gab_client_write_body` and `gab_client_end_body` give them, one write at a time
-  (backpressure). A body of unknown length goes out chunked over HTTP/1.1, where
-  trailer fields can follow it. A redirect that keeps the body, or a request curl
-  sends again on a new connection, asks for it again from 0.
+  as it can come before `gab_client_start` returns), and `gab_client_write_body`
+  and `gab_client_end_body` give them, one write at a time (backpressure). A body
+  of unknown length goes out chunked over HTTP/1.1, where trailer fields can follow
+  it. A redirect that keeps the body, or a request curl sends again on a new
+  connection, asks for it again from 0.
 - C: `gab_request.tls_min` and `tls_max` choose the lowest and highest TLS version
   of a request (`GAB_TLS_1_2`, `GAB_TLS_1_3`); 0 keeps the default, TLS 1.2 and up.
 - `GabrielHTTPAPIs/`, a package of its own: `GabrielHTTPClient`, a prototype client
@@ -35,14 +36,14 @@ fixes without breaking changes.
 ### Changed
 
 - C: `gab_callbacks` has new last fields, `on_trailers` and `on_body_wanted`, and
-  `gab_request` new last fields, `body_stream`, `tls_min` and `tls_max`, so build again against the new
-  header. Code that sets the fields by name, or starts from `{0}`, builds as
-  before; Swift code that calls the memberwise `gab_callbacks(...)` init needs
-  `on_trailers: nil, on_body_wanted: nil`.
+  `gab_request` new last fields, `body_stream`, `tls_min` and `tls_max`, so build
+  again against the new header. Code that sets the fields by name, or starts from
+  `{0}`, builds as before; Swift code that calls the memberwise `gab_callbacks(...)`
+  init needs `on_trailers: nil, on_body_wanted: nil`.
 - Trailer fields of a response are never passed as header fields. Before, those of
-  a chunked response with an empty body came with its headers (in `on_response`,
-  and in a `GabrielNet` response's `headers`); now they go to `on_trailers`, or
-  are dropped without it, as for any other body.
+  a response with an empty body (HTTP/1.1 chunked, HTTP/2, HTTP/3) came with its
+  headers (in `on_response`, and in a `GabrielNet` response's `headers`); now they
+  go to `on_trailers`, or are dropped without it, as for any other body.
 
 ## [0.4.0] - 2026-12-21
 
