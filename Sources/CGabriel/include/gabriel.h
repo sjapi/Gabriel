@@ -211,8 +211,8 @@ typedef struct gab_callbacks {
      *  with gab_client_write_body (or end it). One write at a time, each followed by this call,
      *  keeps the bytes held in memory to about one write (backpressure). Not called twice for
      *  the same offset in a row. An offset below the bytes already written means the body must
-     *  be sent again from there: after a redirect that keeps it (from 0), or when curl sends the
-     *  request again on a new connection. The first call can come before gab_client_start
+     *  be sent again from there, which is always 0: after a redirect that keeps it, or when curl
+     *  sends the request again on a new connection. The first call can come before gab_client_start
      *  returns: write to the task passed here, not to the one gab_client_start returns. */
     void (*on_body_wanted)(void *context, gab_task task, uint64_t offset);
 } gab_callbacks;

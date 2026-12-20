@@ -55,8 +55,8 @@ extension GabrielHTTPClient {
     /// HTTP/2 and HTTP/3 curl cannot send trailers, and the request fails.
     ///
     /// When curl sends the body again (a redirect that keeps it, or a request sent again on
-    /// a new connection), writes throw and the body's producer runs again: from the start, or
-    /// for a seekable body from the offset curl needs.
+    /// a new connection), writes throw and the body's producer runs again from the start:
+    /// curl sends a body again only from its start, so a seekable body gets offset 0 too.
     public struct Writer: CallerAsyncWriter, ~Copyable {
         public typealias WriteElement = UInt8
         public typealias WriteFailure = any Error

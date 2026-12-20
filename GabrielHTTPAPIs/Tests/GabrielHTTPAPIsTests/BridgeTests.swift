@@ -167,7 +167,8 @@ import Testing
     }
 
     @available(anyAppleOS 27.0, *)
-    @Test func seekableBodyIsProducedAgainFromTheOffsetCurlNeeds() async throws {
+    /// Curl sends a body again only from its start (stream_seek is called with 0 alone).
+    @Test func seekableBodyIsProducedAgainFromTheStart() async throws {
         let client = GabrielHTTPClient()
         let offsets = Mutex<[Int64]>([])
         let data = [UInt8](repeating: UInt8(ascii: "x"), count: 100_000)
