@@ -251,6 +251,11 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
         snprintf(out, sizeof out, "attempt %u", n);
         return respond_text(c, n <= (unsigned)arg ? 503 : 200, out, head);
     }
+    if (sscanf(path, "/seen/%d/%d", &key, &arg) == 2 && key >= 0 && key < 64) {
+        atomic_fetch_add(&c->server->hits[key], 1); /* tells the test the request has arrived */
+        if (!sleep_ms(c->server, arg)) return false;
+        return respond_text(c, 200, "ok", head);
+    }
     if (sscanf(path, "/retry-after/%d/%d", &key, &arg) == 2 && key >= 0 && key < 64) {
         if (atomic_fetch_add(&c->server->hits[key], 1) == 0) {
             char extra[64];

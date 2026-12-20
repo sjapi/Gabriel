@@ -72,16 +72,16 @@ final class SilentProxy {
     @Test func aRequestInFlightFailsAtOnce() {
         let proxy = SilentProxy()
         let client = Client()
+        let r = client.start(proxy.url("/seen/1/2000"), timeout: 10)
+        #expect(waitUntil { proxy.server.hits(1) == 1 })   // the request is on the wire
         let start = Date()
-        let r = client.start(proxy.url("/delay/2000"), timeout: 10)
-        usleep(200_000)
         proxy.goSilent()
         gab_client_reset_connections(client.raw)
         #expect(r.wait(3))
         #expect(r.error == GAB_ERR_RECEIVE)
         #expect(r.message == "the network changed")
         #expect(r.completions == 1)
-        #expect(Date().timeIntervalSince(start) < 3)   // a timeout would take 5 s or more
+        #expect(Date().timeIntervalSince(start) < 3)   // without the reset it would wait for its 10 s timeout
     }
 
     @Test func aWebSocketClosesWith1006() {
@@ -120,17 +120,37 @@ final class SilentProxy {
     }
 
     @Test func manyRequestsAcrossResetsEachCompleteOnce() {
-        let server = TestServer()
-        let client = Client()
-        var recorders: [Recorder] = []
-        for i in 0..<60 {
-            recorders.append(client.start(server.url(i % 3 == 0 ? "/delay/50" : "/get"), timeout: 5))
-            if i % 10 == 0 { gab_client_reset_connections(client.raw) }
+        // HTTP/2, so that the requests of a round share one connection from the start
+        let server = TestServer(tls: true, http2: true)
+        let client = Client(caFile: Resources.path("test-ca.pem"))
+        // each round: 6 requests on the wire, a reset, then 4 more
+        for round in 0..<6 {
+            let held = (0..<6).map { _ in client.start(server.url("/seen/\(round)/8000"), timeout: 20) }
+            #expect(waitUntil { server.hits(Int32(round)) == 6 }, "round \(round)")
+            gab_client_reset_connections(client.raw)
+            let after = (0..<4).map { i in client.start(server.url(i % 2 == 0 ? "/delay/20" : "/get"), timeout: 10) }
+            for r in held {
+                #expect(r.wait(5))   // the server answers only after 8 s: a reset that did nothing fails here
+                #expect(r.completions == 1)
+                #expect(r.error == GAB_ERR_RECEIVE && r.message == "the network changed", "round \(round): \(r.message)")
+            }
+            for r in after {
+                #expect(r.wait(10))
+                #expect(r.completions == 1)
+                #expect(r.error == GAB_OK, "round \(round): \(r.message)")   // queued after the reset: on a new connection
+            }
         }
-        for r in recorders {
-            #expect(r.wait(10))
-            #expect(r.completions == 1)
-            #expect(r.error == GAB_OK || r.error == GAB_ERR_RECEIVE)
-        }
+        #expect(server.connections == 7)   // the first, then one after each reset: each reset closed the one before
     }
 }
+
+/// Polls until the condition holds, for up to `seconds`.
+func waitUntil(_ seconds: Double = 10, _ condition: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(seconds)
+    while !condition() {
+        if Date() > deadline { return false }
+        usleep(2_000)
+    }
+    return true
+}
+
