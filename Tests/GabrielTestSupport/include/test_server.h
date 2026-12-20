@@ -5,6 +5,7 @@
  *   /get               200, body "GET /get"
  *   /method            body is the request method
  *   /echo              body is the request body (also a chunked one)
+ *   /tls               body is the TLS version of the connection ("TLSv1.3"), "none" without TLS
  *   /echo-trailers     body is the trailer lines of a chunked request body
  *   /headers           body is the request header lines
  *   /headers-out       X-Custom: hello, X-Multi: a, X-Multi: b
@@ -73,6 +74,8 @@ ts_server *ts_server_start_http3(const char *cert_file, const char *key_file, bo
 void ts_server_h3_refuse_after(ts_server *server, int ms);
 /* Waits ms milliseconds before every TLS handshake on TCP: a slow TLS server. */
 void ts_server_set_tls_delay(ts_server *server, int ms);
+/* With tls12, new TLS connections use TLS 1.2 at most; call before any request. */
+void ts_server_set_max_tls(ts_server *server, bool tls12);
 /* Whether ts_server_start_http3 can work: the package was built with ngtcp2 and nghttp3. */
 bool ts_server_http3_supported(void);
 uint16_t ts_server_port(const ts_server *server);

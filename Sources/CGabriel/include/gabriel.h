@@ -105,6 +105,13 @@ void gab_client_destroy(gab_client *client);
 
 /* ---- requests ----------------------------------------------------------- */
 
+/** A TLS protocol version, the lowest or highest a request may use. */
+typedef enum gab_tls_version {
+    GAB_TLS_DEFAULT = 0, /**< lowest: TLS 1.2; highest: the highest the TLS library supports (1.3) */
+    GAB_TLS_1_2,         /**< TLS 1.2 */
+    GAB_TLS_1_3,         /**< TLS 1.3 */
+} gab_tls_version;
+
 /** A request. Start from gab_request_make(); everything is copied on start. */
 typedef struct gab_request {
     const char *method;              /**< "GET", "POST", ...; NULL: "GET" */
@@ -149,6 +156,10 @@ typedef struct gab_request {
                                           the response (a bidirectional stream) works. A redirect that keeps
                                           the body, or a request sent again on a new connection, asks for it
                                           again (on_body_wanted); one that turns the request into GET drops it */
+    gab_tls_version tls_min;         /**< the lowest TLS version an https:// request may use */
+    gab_tls_version tls_max;         /**< the highest; GAB_TLS_1_2 keeps a GAB_HTTP_3 client on TCP (QUIC is
+                                          TLS 1.3 only). gab_client_start refuses tls_min above tls_max;
+                                          gab_ws_open ignores both */
 } gab_request;
 
 /** A request with no body, a 60 s timeout and up to 10 redirects. */

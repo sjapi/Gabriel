@@ -113,6 +113,7 @@ typedef struct transfer {
     char file_error[128];           /* why reading body_fd failed, or "" */
     double timeout;
     uint32_t max_redirects;
+    gab_tls_version tls_min, tls_max;
     gab_callbacks callbacks;
 
     /* redirects, which Gabriel follows itself (see follow_redirect) */
@@ -1029,6 +1030,13 @@ static void configure(gab_client *c, transfer *t) {
     if (c->ca_file) curl_easy_setopt(e, CURLOPT_CAINFO, c->ca_file); /* replaces the system store */
     else curl_easy_setopt(e, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
     if (c->pin) curl_easy_setopt(e, CURLOPT_PINNEDPUBLICKEY, c->pin);
+    if (t->tls_min || t->tls_max) {
+        long max = t->tls_max == GAB_TLS_1_2   ? CURL_SSLVERSION_MAX_TLSv1_2
+                   : t->tls_max == GAB_TLS_1_3 ? CURL_SSLVERSION_MAX_TLSv1_3
+                                               : CURL_SSLVERSION_MAX_DEFAULT;
+        curl_easy_setopt(e, CURLOPT_SSLVERSION,
+                         (t->tls_min == GAB_TLS_1_3 ? CURL_SSLVERSION_TLSv1_3 : CURL_SSLVERSION_TLSv1_2) | max);
+    }
     curl_easy_setopt(e, CURLOPT_HTTPHEADER, t->request_headers);
 
     if (t->ws) {
@@ -1060,7 +1068,7 @@ static void configure(gab_client *c, transfer *t) {
             curl_easy_setopt(e, CURLOPT_DEBUGDATA, t);
             curl_easy_setopt(e, CURLOPT_VERBOSE, 1L); /* on_debug gets messages only with it */
         }
-        if (c->http_version != GAB_HTTP_3 ||
+        if (c->http_version != GAB_HTTP_3 || t->tls_max == GAB_TLS_1_2 ||
             curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_3) != CURLE_OK)
             curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
         /* wait for a connection still in its handshake: if it turns out to be
@@ -1739,6 +1747,9 @@ static gab_task enqueue(gab_client *c, transfer *t) {
 gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_callbacks *callbacks) {
     if (!c || !request || !callbacks || !headers_valid(request)) return 0;
     if (request->method && *request->method && !is_token(request->method)) return 0;
+    if ((unsigned)request->tls_min > GAB_TLS_1_3 || (unsigned)request->tls_max > GAB_TLS_1_3 ||
+        (request->tls_max && request->tls_min > request->tls_max))
+        return 0;
     char *url = checked_url(request->url, false);
     if (!url) return 0;
 
@@ -1747,6 +1758,8 @@ gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_c
     t->url = url;
     t->timeout = request->timeout;
     t->max_redirects = request->max_redirects;
+    t->tls_min = request->tls_min;
+    t->tls_max = request->tls_max;
     t->callbacks = *callbacks;
     t->wanted = NO_OFFSET;
     if (request->body_stream) {

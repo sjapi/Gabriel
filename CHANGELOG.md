@@ -27,11 +27,13 @@ fixes without breaking changes.
   (backpressure). A body of unknown length goes out chunked over HTTP/1.1, where
   trailer fields can follow it. A redirect that keeps the body, or a request curl
   sends again on a new connection, asks for it again from 0.
+- C: `gab_request.tls_min` and `tls_max` choose the lowest and highest TLS version
+  of a request (`GAB_TLS_1_2`, `GAB_TLS_1_3`); 0 keeps the default, TLS 1.2 and up.
 
 ### Changed
 
 - C: `gab_callbacks` has new last fields, `on_trailers` and `on_body_wanted`, and
-  `gab_request` a new last field, `body_stream`, so build again against the new
+  `gab_request` new last fields, `body_stream`, `tls_min` and `tls_max`, so build again against the new
   header. Code that sets the fields by name, or starts from `{0}`, builds as
   before; Swift code that calls the memberwise `gab_callbacks(...)` init needs
   `on_trailers: nil, on_body_wanted: nil`.

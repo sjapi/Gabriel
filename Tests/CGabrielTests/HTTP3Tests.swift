@@ -41,6 +41,13 @@ struct HTTP3Tests {
         #expect(server.h3Connections == 0)
     }
 
+    @Test func tls12AtMostStaysOnTCP() {
+        let r = client().fetch(server.url("/get"), tls: (GAB_TLS_DEFAULT, GAB_TLS_1_2))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.httpVersion == 20)
+        #expect(server.h3Connections == 0)
+    }
+
     @Test func plainHTTPUsesHTTP1() {
         let plain = TestServer()
         let r = client().fetch(plain.url("/get"))

@@ -278,6 +278,10 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
         return respond(c, 200, extra, body, body_len, head, false);
     }
     if (!strcmp(path, "/headers")) return respond(c, 200, NULL, headers, strlen(headers), head, false);
+    if (!strcmp(path, "/tls")) { /* the TLS version of this connection */
+        const char *v = c->ssl ? SSL_get_version(c->ssl) : "none";
+        return respond(c, 200, NULL, v, strlen(v), head, false);
+    }
     if (!strcmp(path, "/echo-trailers")) {
         const char *t = c->trailers ? c->trailers : "";
         return respond(c, 200, NULL, t, strlen(t), head, false);
@@ -2029,6 +2033,10 @@ void ts_server_h3_refuse_after(ts_server *s, int ms) {
 }
 
 void ts_server_set_tls_delay(ts_server *s, int ms) { atomic_store(&s->tls_delay_ms, ms); }
+
+void ts_server_set_max_tls(ts_server *s, bool tls12) {
+    SSL_CTX_set_max_proto_version(s->tls, tls12 ? TLS1_2_VERSION : 0);
+}
 
 void ts_server_h3_close_connections(ts_server *s) {
 #if TS_HTTP3

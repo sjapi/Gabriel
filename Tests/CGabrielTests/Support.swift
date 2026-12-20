@@ -44,6 +44,8 @@ final class TestServer {
     func closeQUICConnections() { ts_server_h3_close_connections(raw) }
     func refuseQUIC(afterMilliseconds ms: Int32) { ts_server_h3_refuse_after(raw, ms) }
     func delayTLS(milliseconds ms: Int32) { ts_server_set_tls_delay(raw, ms) }
+    /// New TLS connections use TLS 1.2 at most; call before any request.
+    func limitToTLS12() { ts_server_set_max_tls(raw, true) }
     /// Requests seen with this key by the counting routes (/flaky, /h2/refuse, ...).
     func hits(_ key: Int32) -> UInt32 { ts_server_hits(raw, key) }
 
@@ -98,7 +100,8 @@ final class Client {
     @discardableResult
     func start(_ url: String, method: String = "GET", headers: [(String, String)] = [], body: Data? = nil,
                bodyFile: String? = nil, bodyStream: Bool = false, bodyLength: Int = 0, timeout: Double = 10,
-               maxRedirects: UInt32 = 10, recorder: Recorder = Recorder()) -> Recorder {
+               maxRedirects: UInt32 = 10, tls: (min: gab_tls_version, max: gab_tls_version) = (GAB_TLS_DEFAULT, GAB_TLS_DEFAULT),
+               recorder: Recorder = Recorder()) -> Recorder {
         let names = headers.map { strdup($0.0)! }, values = headers.map { strdup($0.1)! }
         defer { (names + values).forEach { free($0) } }
         var cHeaders = zip(names, values).map { gab_header(name: $0, value: $1) }
@@ -111,6 +114,8 @@ final class Client {
                         var request = gab_request_make(cMethod, cURL)
                         request.timeout = timeout
                         request.max_redirects = maxRedirects
+                        request.tls_min = tls.min
+                        request.tls_max = tls.max
                         request.headers = UnsafePointer(h.baseAddress)
                         request.header_count = h.count
                         let file = bodyFile.map { strdup($0)! }
@@ -139,9 +144,10 @@ final class Client {
     /// Runs a request to completion.
     func fetch(_ url: String, method: String = "GET", headers: [(String, String)] = [], body: Data? = nil,
                bodyFile: String? = nil, timeout: Double = 10, maxRedirects: UInt32 = 10,
+               tls: (min: gab_tls_version, max: gab_tls_version) = (GAB_TLS_DEFAULT, GAB_TLS_DEFAULT),
                recorder: Recorder = Recorder()) -> Recorder {
         let r = start(url, method: method, headers: headers, body: body, bodyFile: bodyFile, timeout: timeout,
-                      maxRedirects: maxRedirects, recorder: recorder)
+                      maxRedirects: maxRedirects, tls: tls, recorder: recorder)
         #expect(r.wait(), "request did not complete")
         return r
     }
