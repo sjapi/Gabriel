@@ -192,6 +192,13 @@ gab_task gab_client_start(gab_client *client, const gab_request *request, const 
  *  Returns false when the task is unknown or already finished. */
 bool gab_client_cancel(gab_client *client, gab_task task);
 
+/** Pauses (paused true) or resumes the response body of a running request: backpressure
+ *  for a reader slower than the network. While paused, on_data is not called and curl stops
+ *  reading the response; over HTTP/2 and HTTP/3 only this request's stream waits, not the
+ *  connection. The request's timeout keeps running. Thread-safe; returns false when the task is
+ *  unknown, already finished or a WebSocket. */
+bool gab_client_pause_response(gab_client *client, gab_task task, bool paused);
+
 /** Call when the network the client's connections use is gone, as when an iPhone leaves
  *  Wi-Fi for cellular: such a connection often says nothing, so a request on it would
  *  wait for its whole timeout. Every running request fails with GAB_ERR_RECEIVE and the

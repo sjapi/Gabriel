@@ -12,6 +12,13 @@ fixes without breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- C: `gab_client_pause_response` pauses and resumes the response body of a running
+  request, so that a reader slower than the network holds it up instead of buffering
+  it all: while paused, `on_data` is not called and curl stops reading. Over HTTP/2
+  and HTTP/3 only that request's stream waits.
+
 ## [0.4.0] - 2026-12-21
 
 This release is 0.4.0, not 0.3.1: the changes below under "Changed" can

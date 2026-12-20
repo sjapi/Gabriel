@@ -96,6 +96,7 @@ typedef struct ws_socket {
 typedef struct transfer {
     struct transfer *next;
     gab_task id;
+    gab_client *client;
     CURL *easy;
     struct curl_slist *request_headers; /* as the caller set them */
     struct curl_slist *hop_headers; /* in use after a redirect that left some of them out */
@@ -131,6 +132,10 @@ typedef struct transfer {
     char trust_failure[CURL_ERROR_SIZE]; /* GAB_HTTP_3: an attempt failed on an untrusted certificate or pin */
     bool retried;                   /* GAB_HTTP_3: sent again after a write met a closed connection */
     ws_socket *ws;                  /* non-NULL for a WebSocket */
+    bool recv_paused;               /* on_body paused curl's receiving */
+
+    /* guarded by the client lock */
+    bool pause_requested;           /* gab_client_pause_response: deliver no more of the body */
 } transfer;
 
 struct gab_client {
@@ -143,7 +148,7 @@ struct gab_client {
 
     /* guarded by lock */
     transfer *queued;              /* started, not yet seen by the network thread (newest first) */
-    gab_task *live;                 /* ids that have not completed yet */
+    transfer **live;                /* not completed yet: their guarded fields may be used */
     size_t live_count, live_cap;
     gab_task *cancels;
     size_t cancel_count, cancel_cap;
@@ -184,14 +189,28 @@ static void push_id(gab_task **list, size_t *count, size_t *cap, gab_task id) {
     (*list)[(*count)++] = id;
 }
 
-static bool remove_id(gab_task *list, size_t *count, gab_task id) {
-    for (size_t i = 0; i < *count; i++) {
-        if (list[i] == id) {
-            list[i] = list[--*count];
-            return true;
+/* c->live, with the client lock held */
+static void push_live(gab_client *c, transfer *t) {
+    if (c->live_count == c->live_cap) {
+        c->live_cap = c->live_cap ? c->live_cap * 2 : 16;
+        c->live = realloc(c->live, c->live_cap * sizeof *c->live);
+    }
+    c->live[c->live_count++] = t;
+}
+
+static void remove_live(gab_client *c, const transfer *t) {
+    for (size_t i = 0; i < c->live_count; i++) {
+        if (c->live[i] == t) {
+            c->live[i] = c->live[--c->live_count];
+            return;
         }
     }
-    return false;
+}
+
+static transfer *find_live(const gab_client *c, gab_task id) {
+    for (size_t i = 0; i < c->live_count; i++)
+        if (c->live[i]->id == id) return c->live[i];
+    return NULL;
 }
 
 static pthread_once_t global_once = PTHREAD_ONCE_INIT;
@@ -458,6 +477,14 @@ static size_t on_header(char *line, size_t size, size_t count, void *user) {
     return len;
 }
 
+static bool response_paused(transfer *t) {
+    gab_client *c = t->client;
+    pthread_mutex_lock(&c->lock);
+    bool paused = t->pause_requested;
+    pthread_mutex_unlock(&c->lock);
+    return paused;
+}
+
 static size_t on_body(char *data, size_t size, size_t count, void *user) {
     transfer *t = user;
     size_t len = size * count;
@@ -466,6 +493,10 @@ static size_t on_body(char *data, size_t size, size_t count, void *user) {
         return t->redirect_body > REDIRECT_BODY_MAX ? CURL_WRITEFUNC_ERROR : len;
     }
     deliver_response(t);
+    if (len && response_paused(t)) { /* curl keeps the data and passes it again once resumed */
+        t->recv_paused = true;
+        return CURL_WRITEFUNC_PAUSE;
+    }
     t->bytes_received += len;
     if (t->callbacks.on_data && len) t->callbacks.on_data(t->callbacks.context, data, len);
     return len;
@@ -957,7 +988,7 @@ static void finish_with_code(gab_client *c, transfer *t, gab_error error, int co
     m.bytes_received = t->bytes_received;
 
     pthread_mutex_lock(&c->lock);
-    remove_id(c->live, &c->live_count, t->id);
+    remove_live(c, t);
     for (ws_socket **p = &c->sockets; t->ws && *p; p = &(*p)->next) {
         if (*p == t->ws) {
             *p = t->ws->next;
@@ -1073,6 +1104,23 @@ static int ws_service(gab_client *c) {
     if (resumed) return 0;
     double ms = (next - now) * 1000 + 1;
     return ms < 0 ? 0 : ms > 1000 ? 1000 : (int)ms;
+}
+
+/* Resumes the requests paused in on_body whose caller asked to resume them. Returns
+ * whether one was resumed. */
+static bool resume_paused(gab_client *c) {
+    bool resumed = false;
+    for (transfer *t = c->running; t; t = t->next) {
+        if (!t->recv_paused) continue;
+        pthread_mutex_lock(&c->lock);
+        bool resume = !t->pause_requested;
+        pthread_mutex_unlock(&c->lock);
+        if (!resume) continue;
+        t->recv_paused = false;
+        curl_easy_pause(t->easy, CURLPAUSE_CONT); /* may pass the kept data to on_body at once */
+        resumed = true;
+    }
+    return resumed;
 }
 
 /* GAB_HTTP_3: curl sends a request again on a new connection when the reused connection
@@ -1385,6 +1433,7 @@ static void *network_main(void *arg) {
         }
         /* wait on the HTTP multi, with the WebSocket multi's sockets and timer added */
         int timeout = ws_service(c);
+        if (resume_paused(c)) timeout = 0;
         long ws_timeout = -1;
         unsigned int fd_count = 0;
         if (c->ws_multi) {
@@ -1537,9 +1586,10 @@ static gab_task enqueue(gab_client *c, transfer *t) {
         return 0;
     }
     t->id = ++c->next_id;
+    t->client = c;
     t->next = c->queued;
     c->queued = t;
-    push_id(&c->live, &c->live_count, &c->live_cap, t->id);
+    push_live(c, t);
     if (t->ws) {
         t->ws->id = t->id;
         t->ws->next = c->sockets;
@@ -1598,19 +1648,26 @@ gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_c
 bool gab_client_cancel(gab_client *c, gab_task task) {
     if (!c || !task) return false;
     pthread_mutex_lock(&c->lock);
-    bool live = false;
-    for (size_t i = 0; i < c->live_count; i++) {
-        if (c->live[i] == task) {
-            live = true;
-            break;
-        }
-    }
+    bool live = find_live(c, task) != NULL;
     if (live) {
         push_id(&c->cancels, &c->cancel_count, &c->cancel_cap, task);
         curl_multi_wakeup(c->multi);
     }
     pthread_mutex_unlock(&c->lock);
     return live;
+}
+
+bool gab_client_pause_response(gab_client *c, gab_task task, bool paused) {
+    if (!c || !task) return false;
+    pthread_mutex_lock(&c->lock);
+    transfer *t = find_live(c, task);
+    bool ok = t && !t->ws;
+    if (ok) {
+        t->pause_requested = paused;
+        if (!paused) curl_multi_wakeup(c->multi);
+    }
+    pthread_mutex_unlock(&c->lock);
+    return ok;
 }
 
 void gab_client_reset_connections(gab_client *c) {

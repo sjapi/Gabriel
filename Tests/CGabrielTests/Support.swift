@@ -159,6 +159,8 @@ final class Recorder: @unchecked Sendable {
     private let recordsProgress: Bool
     /// Runs on the network thread after each recorded progress call, with the bytes sent.
     var onProgress: (@Sendable (UInt64) -> Void)?
+    /// Runs on the network thread after on_response is recorded.
+    var onResponse: (@Sendable () -> Void)?
     private var _progress: [(sent: UInt64, total: UInt64)] = []
     var progress: [(sent: UInt64, total: UInt64)] { lock.withLock { _progress } }
 
@@ -216,6 +218,7 @@ final class Recorder: @unchecked Sendable {
                     r._url = String(cString: p.url)
                     r._headers = headers
                 }
+                r.onResponse?()
                 r.leave()
             },
             on_data: { ctx, data, length in
