@@ -130,7 +130,11 @@ final class BodyWriter: @unchecked Sendable {
         }
         r.onBodyWanted = { task, offset in
             guard redirect, offset == 0 else { return }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { end(task) }
+            // a thread of its own: the tests running in parallel can keep the global queues busy
+            Thread.detachNewThread {
+                usleep(100_000)
+                end(task)
+            }
         }
         r.onResponse = { if !redirect { end(r.task) } }
         client.start(url, method: "POST", bodyStream: true, recorder: r)
