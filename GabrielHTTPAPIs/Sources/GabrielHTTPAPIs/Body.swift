@@ -57,6 +57,8 @@ extension GabrielHTTPClient {
     /// When curl sends the body again (a redirect that keeps it, or a request sent again on
     /// a new connection), writes throw and the body's producer runs again from the start:
     /// curl sends a body again only from its start, so a seekable body gets offset 0 too.
+    /// The producer must write the same bytes on every run: a write of the old run can be
+    /// taken into the new attempt, and the bytes it covered are then skipped.
     public struct Writer: CallerAsyncWriter, ~Copyable {
         public typealias WriteElement = UInt8
         public typealias WriteFailure = any Error

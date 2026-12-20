@@ -42,7 +42,10 @@ target) and run with the Swift 6.4 toolchain's runtime on
   308, or a request sent again on a new connection), the writer of the old
   attempt throws and the producer runs again from the start. Curl sends a body
   again only from its start (Gabriel never resumes an upload), so
-  `produce(offset:into:)` of a seekable body gets offset 0 as well.
+  `produce(offset:into:)` of a seekable body gets offset 0 as well. The
+  producer must write the same bytes on every run: in a narrow race a write of
+  the old attempt is taken into the new one, and the client then skips the
+  bytes it covered.
 - Leaving the response handler early, or cancelling the task, cancels the
   transfer; `perform` returns only after its `on_complete`.
 - Errors are `Gabriel.Error` (`.timeout`, `.connect`, `.tooManyRedirects`,

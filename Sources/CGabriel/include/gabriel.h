@@ -155,7 +155,8 @@ typedef struct gab_request {
                                           No Expect: 100-continue is sent for it, so a body that depends on
                                           the response (a bidirectional stream) works. A redirect that keeps
                                           the body, or a request sent again on a new connection, asks for it
-                                          again (on_body_wanted); one that turns the request into GET drops it */
+                                          again (on_body_wanted); one that turns the request into GET drops it.
+                                          A body sent again must have the same bytes each time */
     gab_tls_version tls_min;         /**< the lowest TLS version an https:// request may use */
     gab_tls_version tls_max;         /**< the highest; GAB_TLS_1_2 keeps a GAB_HTTP_3 client on TCP (QUIC is
                                           TLS 1.3 only). gab_client_start refuses tls_min above tls_max;
@@ -227,7 +228,9 @@ gab_task gab_client_start(gab_client *client, const gab_request *request, const 
 
 /** Writes bytes of the body of a body_stream request; offset is where they start in the body.
  *  Bytes before the offset curl needs next are skipped, so a body written again from 0 after
- *  on_body_wanted asked for a smaller offset is fine. Data is copied before returning; curl takes
+ *  on_body_wanted asked for a smaller offset is fine. Its bytes must be the same each time: a
+ *  write of the old attempt that races with the rewind can be taken into the new one, and the
+ *  bytes it covered are then skipped when written again. Data is copied before returning; curl takes
  *  it later, and on_body_wanted follows. Thread-safe. Returns false when the task is unknown,
  *  finished or not a body_stream request, when its body has ended, when offset is past the
  *  bytes written so far, or when the body would grow beyond body_length. After a redirect that
