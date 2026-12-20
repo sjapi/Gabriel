@@ -29,6 +29,8 @@ fixes without breaking changes.
   sends again on a new connection, asks for it again from 0.
 - C: `gab_request.tls_min` and `tls_max` choose the lowest and highest TLS version
   of a request (`GAB_TLS_1_2`, `GAB_TLS_1_3`); 0 keeps the default, TLS 1.2 and up.
+- `GabrielHTTPAPIs/`, a package of its own: `GabrielHTTPClient`, a prototype client
+  for the proposed Swift HTTP API (Swift 6.4, macOS and iOS 27). See its `NOTES.md`.
 
 ### Changed
 
