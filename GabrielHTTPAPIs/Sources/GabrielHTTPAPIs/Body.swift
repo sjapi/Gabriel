@@ -52,7 +52,9 @@ extension GabrielHTTPClient {
     /// Writes a request body, handing each write to curl; a write returns once curl has taken
     /// it, so a producer faster than the network waits (backpressure). A body without
     /// `knownLength` goes out chunked over HTTP/1.1, where trailers can follow it; over
-    /// HTTP/2 and HTTP/3 curl cannot send trailers, and the request fails.
+    /// HTTP/2 and HTTP/3 curl cannot send trailers: the request fails when curl read the end
+    /// of the body, and the trailers are dropped when it did not (a response that came first,
+    /// or a redirect to GET such as a 303).
     ///
     /// When curl sends the body again (a redirect that keeps it, or a request sent again on
     /// a new connection), writes throw and the body's producer runs again from the start:
