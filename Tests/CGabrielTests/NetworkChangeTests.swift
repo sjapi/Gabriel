@@ -142,6 +142,29 @@ final class SilentProxy {
         }
         #expect(server.connections == 7)   // the first, then one after each reset: each reset closed the one before
     }
+
+    @Test func aResetDuringAFileUploadCompletesItOnceAndClosesTheFile() {
+        let server = TestServer()
+        let client = Client()
+        let file = TempFile(pattern(16 << 20))
+        let recorder = Recorder(progress: true)
+        nonisolated(unsafe) let raw = client.raw
+        let once = NSLock()
+        nonisolated(unsafe) var reset = false
+        recorder.onProgress = { _ in   // on the network thread, with most of the file still to send
+            once.withLock {
+                if !reset { gab_client_reset_connections(raw) }
+                reset = true
+            }
+        }
+        let r = client.start(server.url("/echo"), method: "POST", bodyFile: file.path, timeout: 10, recorder: recorder)
+        #expect(r.wait(10))
+        #expect(r.completions == 1)
+        #expect(r.error == GAB_ERR_RECEIVE && r.message == "the network changed", "\(r.message)")
+        #expect(openDescriptors(of: file.path) == 0)
+        #expect(client.fetch(server.url("/get")).error == GAB_OK)
+        #expect(r.completions == 1)
+    }
 }
 
 /// Polls until the condition holds, for up to `seconds`.
@@ -152,5 +175,15 @@ func waitUntil(_ seconds: Double = 10, _ condition: () -> Bool) -> Bool {
         usleep(2_000)
     }
     return true
+}
+
+/// How many of this process's file descriptors are open on the file at path.
+func openDescriptors(of path: String) -> Int {
+    let name = (path as NSString).lastPathComponent
+    return (0..<getdtablesize()).filter { fd in
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        return fcntl(fd, F_GETPATH, &buffer) == 0
+            && String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self).hasSuffix(name)
+    }.count
 }
 
