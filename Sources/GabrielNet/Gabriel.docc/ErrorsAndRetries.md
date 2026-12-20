@@ -65,7 +65,11 @@ A connection often says nothing when its network is gone, as when an iPhone
 leaves Wi-Fi for cellular, so a request on it would wait for its whole timeout.
 Each client watches the network and, when the network or an interface its
 connections may use is gone (any seen since the last such reset, not only the
-preferred one), closes them all. Requests in flight then fail with `.receive` and the message
-"the network changed", and the safe ones are retried as above, on a new
-connection. Joining Wi-Fi while on cellular, or a VPN coming up, closes
-nothing: the old connections still work. C: `gab_client_reset_connections`.
+preferred one), closes them all. Requests in flight then fail with `.receive`
+and the message "the network changed", and the safe ones are retried as above,
+on a new connection. Open WebSockets close too: their messages loop throws
+kind `.receive` and ``Gabriel/WebSocket/closeCode`` is 1006; open a new socket.
+The reset also drops the saved TLS sessions, so the next connection to each
+server does a full TLS handshake. Joining Wi-Fi while on cellular, or a VPN
+coming up, closes nothing: the old connections still work. C:
+`gab_client_reset_connections`.

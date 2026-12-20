@@ -96,6 +96,18 @@ final class SilentProxy {
         #expect(socket.reason == "the network changed" && socket.closes == 1)
     }
 
+    @Test func aResetDropsTheTLSSessionsSoTheNextConnectionDoesAFullHandshake() {
+        let server = TestServer(tls: true)
+        let client = Client(caFile: Resources.path("test-ca.pem"))
+        #expect(client.fetch(server.url("/close")).error == GAB_OK)
+        #expect(client.fetch(server.url("/close")).error == GAB_OK)
+        #expect(server.resumedSessions == 1)
+        gab_client_reset_connections(client.raw)
+        #expect(client.fetch(server.url("/close")).error == GAB_OK)
+        #expect(server.connections == 3)
+        #expect(server.resumedSessions == 1)
+    }
+
     @Test func resetOnAnIdleClientAndThenDestroyIsHarmless() {
         let server = TestServer()
         var client: Client? = Client()

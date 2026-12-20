@@ -19,14 +19,18 @@ fixes without breaking changes.
   sends a file read from disk in pieces, with every verb, so a large video does
   not need its size in memory. Low level: `Request.bodyFile` and
   `data(for:uploadProgress:)`. See the article "Downloads and Uploads".
-- Each client watches the network and closes its connections when the network
-  they use is gone, as when an iPhone leaves Wi-Fi for cellular. Before, a
-  request on such a connection waited for its whole timeout (60 s by default).
-  Requests in flight fail with `.receive`, and the safe ones are retried on a new
-  connection.
+- Each client watches the network and closes its connections when the network,
+  or an interface they may use, is gone, as when an iPhone leaves Wi-Fi for
+  cellular. Before, a request on such a connection waited for its whole timeout
+  (60 s by default). Requests in flight fail with `.receive`, and the safe ones
+  are retried on a new connection. Open WebSockets close too, with kind
+  `.receive` and code 1006. The saved TLS sessions are dropped as well, so the
+  next connection to each server does a full TLS handshake.
 - C: `gab_client_reset_connections` closes every connection after the network is
   gone, so that a request does not wait for its whole timeout on a connection
-  that says nothing. Running requests fail with `GAB_ERR_RECEIVE`.
+  that says nothing. Running requests fail with `GAB_ERR_RECEIVE`, and
+  WebSockets close with `GAB_ERR_RECEIVE` and code 1006. The TLS session cache
+  is dropped, so the next connection does a full handshake.
 - C: `gab_request.body_file` sends a file as the body. It is read from disk in
   pieces while it is sent, so a large upload does not need its size in memory.
   `gab_callbacks.on_upload_progress` reports the body bytes sent, for a file or

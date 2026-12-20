@@ -68,7 +68,9 @@ drops the connection at once without a close handshake.
   noticed only through ``Gabriel/Configuration/webSocketPingInterval``: a PING
   goes out at that interval, and when no PONG arrives within one more
   interval, the messages loop throws an error of kind `.timeout`. Without it,
-  a dead connection can look open for a long time. Large messages are sent in
+  a dead connection can look open for a long time. When the client sees that
+  the network is gone, it closes every socket at once with kind `.receive`
+  and code 1006 (see <doc:ErrorsAndRetries>). Large messages are sent in
   pieces of 64 KiB, so a PING never waits behind a whole message.
 - A connection lost without a close handshake throws kind `.receive`.
 - A server that breaks the protocol (a wrong handshake, an invalid close
