@@ -37,11 +37,17 @@ func resetOnceOnTheWire(_ server: Server, _ api: Gabriel) {
         #expect(resets([cellular, none]) == [false, true])
     }
 
-    @Test func losingAnInterfaceThatIsNotThePreferredOneLosesTheConnections() {
+    @Test func losingAnInterfaceThatWasOnceThePreferredOneLosesTheConnections() {
         // a connection made on cellular before Wi-Fi came stays on cellular
         let wifiOnly = Snapshot(satisfied: true, interfaces: ["en0"])
-        #expect(resets([wifi, wifiOnly]) == [false, true])
         #expect(resets([cellular, wifi, wifiOnly]) == [false, false, true])
+    }
+
+    @Test func losingAnInterfaceThatWasNeverThePreferredOneKeepsTheConnections() {
+        // on Wi-Fi with cellular only available, new connections all go through Wi-Fi
+        let wifiOnly = Snapshot(satisfied: true, interfaces: ["en0"])
+        #expect(resets([wifi, wifiOnly]) == [false, false])
+        #expect(resets([wifi, wifiOnly, cellular]) == [false, false, true])
     }
 
     @Test func joiningWiFiKeepsTheCellularConnections() {

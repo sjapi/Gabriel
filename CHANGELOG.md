@@ -20,8 +20,8 @@ fixes without breaking changes.
   not need its size in memory. Low level: `Request.bodyFile` and
   `data(for:uploadProgress:)`. See the article "Downloads and Uploads".
 - Each client watches the network and closes its connections when the network,
-  or an interface they may use, is gone, as when an iPhone leaves Wi-Fi for
-  cellular. Before, a request on such a connection waited for its whole timeout
+  or an interface they may use (one that was the preferred one), is gone, as
+  when an iPhone leaves Wi-Fi for cellular. Before, a request on such a connection waited for its whole timeout
   (60 s by default). Requests in flight fail with `.receive`, and the safe ones
   are retried on a new connection. Open WebSockets close too, with kind
   `.receive` and code 1006. The saved TLS sessions are dropped as well, so the

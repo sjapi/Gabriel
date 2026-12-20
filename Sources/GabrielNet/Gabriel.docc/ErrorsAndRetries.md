@@ -64,8 +64,9 @@ try await api.post("orders", body: .json(order), headers: ["Idempotency-Key": or
 A connection often says nothing when its network is gone, as when an iPhone
 leaves Wi-Fi for cellular, so a request on it would wait for its whole timeout.
 Each client watches the network and, when the network or an interface its
-connections may use is gone (any seen since the last such reset, not only the
-preferred one), closes them all. Requests in flight then fail with `.receive`
+connections may use is gone (any that was the preferred one since the last such
+reset; losing one that was only available, as cellular on Wi-Fi, keeps them),
+closes them all. Requests in flight then fail with `.receive`
 and the message "the network changed", and the safe ones are retried as above,
 on a new connection. Open WebSockets close too: their messages loop throws
 kind `.receive` and ``Gabriel/WebSocket/closeCode`` is 1006; open a new socket.

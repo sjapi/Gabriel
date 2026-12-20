@@ -16,31 +16,34 @@ final class NetworkWatch: @unchecked Sendable {
     }
 
     /// Whether connections made since the last reset cannot all work on `now`, given the
-    /// interfaces `seen` since then (or since the start); updates `seen`. A connection
-    /// may use any interface seen in that time, not only the preferred one, so losing any
-    /// of them counts, as does losing the network. An interface that is only added
-    /// counts not: connections on the others still work. Gateways and addresses do not
-    /// count either: they change for a moment too often (router adverts, DHCP renewals),
-    /// and a reset fails uploads in flight. Moving to another Wi-Fi network drops the
-    /// interface for a moment, which counts.
+    /// interfaces `seen` since then (or since the start); updates `seen`. curl does not
+    /// bind a connection to an interface: a new one goes through the preferred interface
+    /// of the moment. So `seen` holds the preferred interface of each update since the
+    /// last reset, and losing any of them counts, as does losing the network. Losing an
+    /// interface that was only available, never preferred, counts not: no connection
+    /// uses it, as when an iPhone on Wi-Fi loses cellular. An interface that is only
+    /// added counts not either: connections on the others still work. Gateways and
+    /// addresses do not count: they change for a moment too often (router adverts, DHCP
+    /// renewals), and a reset fails uploads in flight. Moving to another Wi-Fi network
+    /// drops the interface for a moment, which counts.
     static func connectionsLost(seen: inout Set<String>, now: Snapshot) -> Bool {
         guard now.satisfied else {
             defer { seen = [] }   // nothing is left to lose until the network is back
             return !seen.isEmpty
         }
-        let current = Set(now.interfaces)
-        if seen.isSubset(of: current) {
-            seen.formUnion(current)
+        let preferred = now.interfaces.first.map { Set([$0]) } ?? []
+        if seen.isSubset(of: Set(now.interfaces)) {
+            seen.formUnion(preferred)
             return false
         }
-        seen = current   // after the reset, connections are made only on these
+        seen = preferred   // after the reset, connections are made only on this one
         return true
     }
 
     private let monitor = NWPathMonitor()
     private let lock = NSLock()
     private var client: OpaquePointer?
-    private var seen: Set<String> = []   // interfaces seen since the last reset
+    private var seen: Set<String> = []   // preferred interfaces seen since the last reset
 
     init(client: OpaquePointer) {
         self.client = client
