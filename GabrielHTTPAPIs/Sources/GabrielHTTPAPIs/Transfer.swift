@@ -66,11 +66,19 @@ final class Transfer: Sendable {
         let (tlsMin, tlsMax) = (Self.tls(options.minimumTLSVersion, else: .v1_2),
                                 Self.tls(options.maximumTLSVersion, else: .v1_3))
         let fields = request.headerFields.map { ($0.name.rawName, $0.value) }
+        // knownLength 0: an empty body, Content-Length: 0, without running the producer
         let streams = body.map { $0.knownLength != 0 } ?? false
+        var length = 0   // body_length: 0 when not known
+        if let known = body?.knownLength {
+            guard known >= 0, let checked = Int(exactly: known) else {
+                throw Gabriel.Error(.invalidArgument, "the request body has a negative knownLength")
+            }
+            length = checked
+        }
         try state.withLock { s in
             if s.cancelled { throw CancellationError() }
             s.seekable = body?.isSeekable ?? false
-            s.knownLength = body?.knownLength.flatMap { UInt64(exactly: $0) }
+            s.knownLength = body?.knownLength.map { _ in UInt64(length) }
             // under the lock: callbacks may come before gab_client_start returns, and need the task
             let context = Unmanaged.passRetained(self)
             var callbacks = gab_callbacks(context: context.toOpaque(), on_response: onResponse, on_data: onData,
@@ -88,7 +96,7 @@ final class Transfer: Sendable {
                         r.tls_max = tlsMax
                         if streams {
                             r.body_stream = true
-                            r.body_length = Int(body?.knownLength ?? 0)
+                            r.body_length = length
                         } else if body != nil {
                             r.body = UnsafeRawPointer(bitPattern: 1)   // empty, but a body: Content-Length: 0
                         }

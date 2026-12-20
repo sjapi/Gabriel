@@ -196,6 +196,17 @@ import Testing
     }
 
     @available(anyAppleOS 27.0, *)
+    @Test func bodyOfKnownLengthZeroIsEmptyWithoutRunningTheProducer() async throws {
+        let client = GabrielHTTPClient()
+        let runs = Atomic(0)
+        let echo = try await send(to: "/echo", client: client, body: .restartable(knownLength: 0) { writer in
+            runs.add(1, ordering: .relaxed)
+            try await writer.finish(trailer: nil)
+        })
+        #expect(echo.body.isEmpty && runs.load(ordering: .relaxed) == 0)
+    }
+
+    @available(anyAppleOS 27.0, *)
     @Test func bodyErrorsEndTheRequest() async throws {
         let client = GabrielHTTPClient()
         struct Broken: Error {}
@@ -220,6 +231,9 @@ import Testing
             .restartable(knownLength: 2) { writer in   // trailers need an unknown length
                 var buffer = UniqueArray<UInt8>(copying: "ok".utf8)
                 try await writer.finish(buffer: &buffer, finalElement: [HTTPField.Name("X-Sum")!: "1"])
+            },
+            .restartable(knownLength: -1) { writer in   // negative
+                try await writer.finish(trailer: nil)
             },
         ]
         for body in mistakes {

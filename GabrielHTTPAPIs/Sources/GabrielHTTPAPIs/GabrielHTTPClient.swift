@@ -58,6 +58,9 @@ public struct GabrielHTTPClient: HTTPClient {
     /// `responseHandler`. Leaving the handler before the end of the body cancels the rest.
     /// Errors are `Gabriel.Error` (a transport failure), `CancellationError`, or what the
     /// body or the handler throws; an HTTP error status is a response, not an error.
+    ///
+    /// A body with `knownLength` 0 is sent empty (`Content-Length: 0`) without running its
+    /// producer; a negative `knownLength` is an `.invalidArgument` error.
     public func perform<Return: ~Copyable>(
         request: HTTPRequest,
         body: consuming HTTPClientRequestBody<Writer>?,
