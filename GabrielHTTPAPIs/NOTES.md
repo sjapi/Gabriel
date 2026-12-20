@@ -64,8 +64,11 @@ target) and run with the Swift 6.4 toolchain's runtime on
   without `Content-Encoding: br`.
 - Request trailers need HTTP/1.1: curl sends them only after a chunked body.
   Over HTTP/2 and HTTP/3 a request that ends its body with trailers fails with
-  `.send`, and only once its whole response has arrived: the response handler
-  may already have read all of it when `perform` throws.
+  `.send` when curl read the end of that body, and only once its whole response
+  has arrived: the response handler may already have read all of it when
+  `perform` throws. When curl did not read it (a response that came first, or a
+  303 that turned the request into GET), the trailers are dropped without an
+  error.
 - The response head comes with the first byte of its body, or at the end when
   there is none: Gabriel follows redirects itself. So a request body that
   waits for the head of a response that waits for that body never ends (until

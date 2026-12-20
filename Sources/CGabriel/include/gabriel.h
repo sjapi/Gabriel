@@ -239,8 +239,10 @@ bool gab_client_write_body(gab_client *client, gab_task task, uint64_t offset, c
 
 /** Ends the body of a body_stream request at offset, its whole length, followed by the trailer
  *  fields (count 0: none). Trailers need a body of unknown length (body_length 0), which only
- *  HTTP/1.1 sends chunked: when the body went out over HTTP/2 or HTTP/3, the request fails with
- *  GAB_ERR_SEND once its response is complete. Thread-safe. Returns false as
+ *  HTTP/1.1 sends chunked: when curl read the end of the body over HTTP/2 or HTTP/3, the request
+ *  fails with GAB_ERR_SEND once its response is complete. When it did not (a response that came
+ *  first, a redirect that turned the request into GET), the trailers are dropped without an
+ *  error: after a 303, say, this returns true. Thread-safe. Returns false as
  *  gab_client_write_body does, when offset is not the length written (or not body_length), or
  *  when a trailer is invalid as a header is (gab_client_start) or comes with a known length. */
 bool gab_client_end_body(gab_client *client, gab_task task, uint64_t offset, const gab_header *trailers,
