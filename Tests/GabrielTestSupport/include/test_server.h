@@ -12,6 +12,8 @@
  *   /redirect-to?<url> 302 to <url>
  *   /redirect-code/<code>?<url>  <code> (300-399) to <url>, body "moved" (none for 304)
  *   /trailer-location  301 without Location, body "moved", then a trailer "Location: /get"
+ *   /trailers          chunked "hello", then the trailers X-One: 1 and X-Two: 2
+ *   /trailers-only     an empty chunked body, then the trailer X-One: 1
  *   /redirect-gzip?<url>     302 to <url> with Content-Encoding: gzip and a body that is not gzip
  *   /redirect-endless?<url>  302 to <url> with a body that never ends (HTTP/1.1, until the client closes)
  *   /request           body is the method, the request header lines, a blank line and the body

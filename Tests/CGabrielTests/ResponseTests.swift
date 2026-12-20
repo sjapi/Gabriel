@@ -55,4 +55,41 @@ import Testing
         let again = client.fetch(server.url("/get"))
         #expect(again.error == GAB_OK)
     }
+
+    @Test func trailersArriveAfterTheBody() {
+        let r = client.fetch(server.url("/trailers"), recorder: Recorder(trailers: true))
+        #expect(r.error == GAB_OK && r.text == "hello")
+        #expect(r.events == ["response", "data", "trailers", "complete"])
+        #expect(r.trailers.map { "\($0.0): \($0.1)" } == ["X-One: 1", "X-Two: 2"])
+        #expect(r.header("X-One").isEmpty)
+    }
+
+    @Test func trailersOfAnEmptyBodyAreNotHeaders() {
+        let r = client.fetch(server.url("/trailers-only"), recorder: Recorder(trailers: true))
+        #expect(r.error == GAB_OK && r.body.isEmpty)
+        #expect(r.events == ["response", "trailers", "complete"])
+        #expect(r.trailers.map { "\($0.0): \($0.1)" } == ["X-One: 1"])
+        #expect(r.header("X-One").isEmpty)
+    }
+
+    @Test func noTrailersNoCall() {
+        let r = client.fetch(server.url("/get"), recorder: Recorder(trailers: true))
+        #expect(r.events == ["response", "data", "complete"])
+        let dropped = client.fetch(server.url("/trailers"))
+        #expect(dropped.events == ["response", "data", "complete"] && dropped.header("X-One").isEmpty)
+    }
+
+    @Test func trailersOfAReturnedRedirect() {
+        let r = client.fetch(server.url("/trailer-location"), maxRedirects: 0, recorder: Recorder(trailers: true))
+        #expect(r.status == 301 && r.text == "moved")
+        #expect(r.trailers.map { "\($0.0): \($0.1)" } == ["Location: /get"])
+    }
+
+    @Test func trailersArriveOverHTTP2() {
+        let tls = TestServer(tls: true, http2: true)
+        let r = Client(caFile: Resources.path("test-ca.pem")).fetch(tls.url("/h2/trailers"), recorder: Recorder(trailers: true))
+        #expect(r.error == GAB_OK && r.httpVersion == 20 && r.text == "hello")
+        #expect(r.trailers.map { "\($0.0): \($0.1)" } == ["x-one: 1", "x-two: 2"])
+        #expect(r.header("x-one").isEmpty)
+    }
 }

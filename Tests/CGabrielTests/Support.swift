@@ -150,13 +150,15 @@ final class Recorder: @unchecked Sendable {
     /// Optional detector shared by the recorders of one client.
     let monitor: OverlapMonitor?
 
-    /// With `progress`, records every on_upload_progress call.
-    init(monitor: OverlapMonitor? = nil, progress: Bool = false) {
+    /// With `progress`, records every on_upload_progress call; with `trailers`, on_trailers.
+    init(monitor: OverlapMonitor? = nil, progress: Bool = false, trailers: Bool = false) {
         self.monitor = monitor
         self.recordsProgress = progress
+        self.recordsTrailers = trailers
     }
 
     private let recordsProgress: Bool
+    private let recordsTrailers: Bool
     /// Runs on the network thread after each recorded progress call, with the bytes sent.
     var onProgress: (@Sendable (UInt64) -> Void)?
     /// Runs on the network thread after on_response is recorded.
@@ -170,6 +172,7 @@ final class Recorder: @unchecked Sendable {
     private var _httpVersion: Int = 0
     private var _url: String = ""
     private var _headers: [(String, String)] = []
+    private var _trailers: [(String, String)] = []
     private var _body: Data = Data()
     private var _chunks: Int = 0
     private var _error: gab_error? = nil
@@ -183,6 +186,7 @@ final class Recorder: @unchecked Sendable {
     var httpVersion: Int { lock.withLock { _httpVersion } }
     var url: String { lock.withLock { _url } }
     var headers: [(String, String)] { lock.withLock { _headers } }
+    var trailers: [(String, String)] { lock.withLock { _trailers } }
     var body: Data { lock.withLock { _body } }
     var chunks: Int { lock.withLock { _chunks } }
     var error: gab_error? { lock.withLock { _error } }
@@ -248,6 +252,14 @@ final class Recorder: @unchecked Sendable {
                 let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
                 r.lock.withLock { r._progress.append((sent, total)) }
                 r.onProgress?(sent)
+            } : nil,
+            on_trailers: recordsTrailers ? { ctx, fields, count in
+                let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
+                let trailers = (0..<count).map { (String(cString: fields![$0].name), String(cString: fields![$0].value)) }
+                r.lock.withLock {
+                    r._events.append("trailers")
+                    r._trailers = trailers
+                }
             } : nil)
     }
 }

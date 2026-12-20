@@ -126,6 +126,8 @@ typedef struct transfer {
 
     gab_header *headers;            /* of the latest response head */
     size_t header_count, header_cap;
+    gab_header *trailers;           /* after the latest body, when on_trailers is set */
+    size_t trailer_count, trailer_cap;
     bool response_delivered;
     uint64_t bytes_received;
     char error[CURL_ERROR_SIZE];
@@ -347,12 +349,26 @@ gab_request gab_request_make(const char *method, const char *url) {
 
 /* ---- transfers -------------------------------------------------------------- */
 
-static void clear_headers(transfer *t) {
-    for (size_t i = 0; i < t->header_count; i++) {
-        free((char *)t->headers[i].name);
-        free((char *)t->headers[i].value);
+static void free_fields(gab_header *fields, size_t *count) {
+    for (size_t i = 0; i < *count; i++) {
+        free((char *)fields[i].name);
+        free((char *)fields[i].value);
     }
-    t->header_count = 0;
+    *count = 0;
+}
+
+static void clear_headers(transfer *t) {
+    free_fields(t->headers, &t->header_count);
+    free_fields(t->trailers, &t->trailer_count);
+}
+
+static void add_field(gab_header **fields, size_t *count, size_t *cap, const char *name, size_t name_length,
+                      const char *value, size_t value_length) {
+    if (*count == *cap) {
+        *cap = *cap ? *cap * 2 : 16;
+        *fields = realloc(*fields, *cap * sizeof **fields);
+    }
+    (*fields)[(*count)++] = (gab_header){strndup(name, name_length), strndup(value, value_length)};
 }
 
 static void frames_free(ws_frame *f) {
@@ -377,6 +393,7 @@ static void transfer_free(transfer *t) {
     curl_slist_free_all(t->hop_headers);
     clear_headers(t);
     free(t->headers);
+    free(t->trailers);
     free(t->method);
     free(t->url);
     free(t->body);
@@ -469,11 +486,10 @@ static size_t on_header(char *line, size_t size, size_t count, void *user) {
     const char *v = colon + 1, *end = line + len;
     while (v < end && (*v == ' ' || *v == '\t')) v++;
     while (end > v && (end[-1] == '\r' || end[-1] == '\n' || end[-1] == ' ')) end--;
-    if (t->header_count == t->header_cap) {
-        t->header_cap = t->header_cap ? t->header_cap * 2 : 16;
-        t->headers = realloc(t->headers, t->header_cap * sizeof *t->headers);
-    }
-    t->headers[t->header_count++] = (gab_header){strndup(line, (size_t)(colon - line)), strndup(v, (size_t)(end - v))};
+    if (!t->in_head && t->callbacks.on_trailers) /* after the body: a trailer */
+        add_field(&t->trailers, &t->trailer_count, &t->trailer_cap, line, (size_t)(colon - line), v, (size_t)(end - v));
+    else
+        add_field(&t->headers, &t->header_count, &t->header_cap, line, (size_t)(colon - line), v, (size_t)(end - v));
     return len;
 }
 
@@ -1005,8 +1021,10 @@ static void finish_with_code(gab_client *c, transfer *t, gab_error error, int co
     }
     if (t->ws) {
         if (t->ws->callbacks.on_close) t->ws->callbacks.on_close(t->ws->callbacks.context, error, code, message ? message : "");
-    } else if (t->callbacks.on_complete) {
-        t->callbacks.on_complete(t->callbacks.context, error, message ? message : "", &m);
+    } else {
+        if (error == GAB_OK && t->trailer_count && t->callbacks.on_trailers)
+            t->callbacks.on_trailers(t->callbacks.context, t->trailers, t->trailer_count);
+        if (t->callbacks.on_complete) t->callbacks.on_complete(t->callbacks.context, error, message ? message : "", &m);
     }
     transfer_free(t);
 }

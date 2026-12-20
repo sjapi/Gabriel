@@ -472,7 +472,8 @@ private final class Call: @unchecked Sendable {
         let context = Unmanaged.passRetained(self).toOpaque()   // released in on_complete
         var callbacks = gab_callbacks(context: context, on_response: callOnResponse, on_data: callOnData,
                                       on_complete: callOnComplete,
-                                      on_upload_progress: uploadProgress == nil ? nil : callOnUploadProgress)
+                                      on_upload_progress: uploadProgress == nil ? nil : callOnUploadProgress,
+                                      on_trailers: nil)
         let names = request.headers.map { strdup($0.name)! }, values = request.headers.map { strdup($0.value)! }
         defer { (names + values).forEach { free($0) } }
         var headers = zip(names, values).map { gab_header(name: $0, value: $1) }

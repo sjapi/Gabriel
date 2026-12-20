@@ -301,6 +301,16 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
                         "5\r\nmoved\r\n0\r\nLocation: /get\r\n\r\n";
         return conn_write(c, r, strlen(r));
     }
+    if (!strcmp(path, "/trailers")) { /* chunked "hello", then two trailers */
+        const char *r = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-One, X-Two\r\n\r\n"
+                        "5\r\nhello\r\n0\r\nX-One: 1\r\nX-Two: 2\r\n\r\n";
+        return conn_write(c, r, strlen(r));
+    }
+    if (!strcmp(path, "/trailers-only")) { /* an empty chunked body, then a trailer */
+        const char *r = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-One\r\n\r\n"
+                        "0\r\nX-One: 1\r\n\r\n";
+        return conn_write(c, r, strlen(r));
+    }
     if (!strncmp(path, "/redirect-gzip?", 15)) { /* 302 whose gzip body does not decode */
         char extra[640];
         snprintf(extra, sizeof extra, "Location: %s\r\nContent-Encoding: gzip\r\n", path + 15);
@@ -707,6 +717,7 @@ static void serve(conn *c) {
  *   /h2/hold-body/<n>          headers and the n bytes of /bytes/<n>, then the stream stays open
  *                              without more data until the client resets it
  *   /h2/big-header/<n>         200 with an X-Big header of n 'a' characters
+ *   /h2/trailers               200 "hello", then the trailers x-one: 1 and x-two: 2
  */
 
 typedef struct h2_stream {
@@ -715,6 +726,7 @@ typedef struct h2_stream {
     size_t headers_len, headers_cap, body_len, body_cap, out_len, out_cap, sent;
     size_t reset_at;               /* nonzero: reset the stream after this many body bytes */
     bool hold;                     /* keep the stream open after the body instead of ending it */
+    bool trailers;                 /* end the stream with trailers instead of the last DATA frame */
 } h2_stream;
 
 /* A stream's request, handled by a worker thread. */
@@ -795,7 +807,7 @@ static int h2_data(nghttp2_session *session, uint8_t flags, int32_t stream_id, c
 
 static nghttp2_ssize h2_read_body(nghttp2_session *session, int32_t stream_id, uint8_t *buf, size_t length,
                                   uint32_t *flags, nghttp2_data_source *source, void *user) {
-    (void)session, (void)stream_id, (void)user;
+    (void)user;
     h2_stream *st = source->ptr;
     size_t end = st->reset_at ? st->reset_at : st->out_len;
     if (st->sent == end && st->reset_at) return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE; /* RST_STREAM INTERNAL_ERROR */
@@ -804,6 +816,12 @@ static nghttp2_ssize h2_read_body(nghttp2_session *session, int32_t stream_id, u
     memcpy(buf, st->out + st->sent, n);
     st->sent += n;
     if (st->sent == st->out_len && !st->hold) *flags |= NGHTTP2_DATA_FLAG_EOF;
+    if (st->sent == st->out_len && st->trailers) {
+        nghttp2_nv nva[2] = {{(uint8_t *)"x-one", (uint8_t *)"1", 5, 1, NGHTTP2_NV_FLAG_NONE},
+                             {(uint8_t *)"x-two", (uint8_t *)"2", 5, 1, NGHTTP2_NV_FLAG_NONE}};
+        *flags |= NGHTTP2_DATA_FLAG_NO_END_STREAM;
+        nghttp2_submit_trailer(session, stream_id, nva, 2);
+    }
     return (nghttp2_ssize)n;
 }
 
@@ -952,6 +970,14 @@ static bool h2_special(h2_conn *h, int32_t id, h2_stream *st) {
         for (int i = 0; i < arg; i++) st->out[i] = (char)((i * 31) % 251);
         st->out_len = st->out_cap = (size_t)arg;
         st->hold = true;
+        nghttp2_nv status = {(uint8_t *)":status", (uint8_t *)"200", 7, 3, NGHTTP2_NV_FLAG_NONE};
+        nghttp2_data_provider2 provider = {.source.ptr = st, .read_callback = h2_read_body};
+        nghttp2_submit_response2(session, id, &status, 1, &provider);
+        return true;
+    }
+    if (!strcmp(st->path, "/h2/trailers")) {
+        append(&st->out, &st->out_len, &st->out_cap, "hello", 5);
+        st->trailers = true;
         nghttp2_nv status = {(uint8_t *)":status", (uint8_t *)"200", 7, 3, NGHTTP2_NV_FLAG_NONE};
         nghttp2_data_provider2 provider = {.source.ptr = st, .read_callback = h2_read_body};
         nghttp2_submit_response2(session, id, &status, 1, &provider);

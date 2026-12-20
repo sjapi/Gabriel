@@ -8,6 +8,8 @@
  *
  *     on_response (once, at most)  ->  on_data (zero or more)  ->  on_complete (exactly once)
  *
+ * with on_trailers, when set and the response has trailers, just before on_complete.
+ *
  * WebSockets (gab_ws_open) run on the same thread; see the WebSockets section.
  * HTTP/3 (QUIC) is used only when asked for with GAB_HTTP_3.
  *
@@ -179,6 +181,11 @@ typedef struct gab_callbacks {
      *  a redirect that drops the body) before. A redirect that sends the body again, or a
      *  request sent again on a new connection (HTTP/2 REFUSED_STREAM, say), starts again from 0. */
     void (*on_upload_progress)(void *context, uint64_t sent, uint64_t total);
+    /** Optional, NULL: none. The trailer fields that followed the body (HTTP/1.1 chunked,
+     *  HTTP/2, HTTP/3), in order received; called only when there are some, after the last
+     *  on_data and just before on_complete with GAB_OK. Pointers are valid only during the
+     *  call. Without it, trailers are dropped. */
+    void (*on_trailers)(void *context, const gab_header *trailers, size_t count);
 } gab_callbacks;
 
 /** Starts a request. Returns 0 without calling any callback when the client,

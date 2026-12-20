@@ -18,6 +18,16 @@ fixes without breaking changes.
   request, so that a reader slower than the network holds it up instead of buffering
   it all: while paused, `on_data` is not called and curl stops reading. Over HTTP/2
   and HTTP/3 only that request's stream waits.
+- C: `gab_callbacks.on_trailers` passes the trailer fields that follow a response
+  body (HTTP/1.1 chunked, HTTP/2, HTTP/3), just before `on_complete`. Without it,
+  trailers are dropped as before.
+
+### Changed
+
+- C: `gab_callbacks` has a new last field, `on_trailers`, so build again against the
+  new header. Code that sets the fields by name, or starts from `{0}`, builds as
+  before; Swift code that calls the memberwise `gab_callbacks(...)` init needs
+  `on_trailers: nil`.
 
 ## [0.4.0] - 2026-12-21
 
