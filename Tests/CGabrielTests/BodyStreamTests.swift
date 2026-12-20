@@ -1,0 +1,210 @@
+import CGabriel
+import Foundation
+import Testing
+
+/// Writes a body_stream body as curl asks for it (on_body_wanted), one piece at a time, on a
+/// queue of its own like an asynchronous producer.
+final class BodyWriter: @unchecked Sendable {
+    let data: Data
+    let piece: Int
+    let trailers: [(String, String)]
+    private let queue = DispatchQueue(label: "BodyWriter")
+    private let lock = NSLock()
+    private var _refused = 0
+
+    /// Writes and ends the client refused.
+    var refused: Int { lock.withLock { _refused } }
+
+    init(_ data: Data, piece: Int = 16384, trailers: [(String, String)] = []) {
+        self.data = data
+        self.piece = piece
+        self.trailers = trailers
+    }
+
+    /// Sets up `recorder` to write this body; start the request with it afterwards.
+    func attach(to client: Client, _ recorder: Recorder) -> Recorder {
+        nonisolated(unsafe) let raw = client.raw
+        recorder.onBodyWanted = { offset in self.queue.async { self.write(raw, recorder.task, from: offset) } }
+        return recorder
+    }
+
+    private func write(_ client: OpaquePointer, _ task: gab_task, from offset: UInt64) {
+        let start = Int(offset)
+        let ok: Bool
+        if start < data.count {
+            let piece = data[start..<min(start + self.piece, data.count)]
+            ok = piece.withUnsafeBytes { gab_client_write_body(client, task, offset, $0.baseAddress, $0.count) }
+        } else {
+            let names = trailers.map { strdup($0.0)! }, values = trailers.map { strdup($0.1)! }
+            defer { (names + values).forEach { free($0) } }
+            let fields = zip(names, values).map { gab_header(name: $0, value: $1) }
+            ok = gab_client_end_body(client, task, offset, fields, fields.count)
+        }
+        if !ok { lock.withLock { _refused += 1 } }
+    }
+}
+
+@Suite struct BodyStreamTests {
+    let server = TestServer()
+    let client = Client()
+
+    private func send(_ writer: BodyWriter, to url: String, client: Client? = nil, method: String = "POST",
+                      known: Bool = false) -> Recorder {
+        let client = client ?? self.client
+        let r = client.start(url, method: method, bodyStream: true, bodyLength: known ? writer.data.count : 0,
+                             recorder: writer.attach(to: client, Recorder()))
+        #expect(r.wait(), "request did not complete")
+        return r
+    }
+
+    @Test func bodyOfUnknownLengthIsSentChunked() {
+        let data = pattern(300_000)
+        let r = send(BodyWriter(data), to: server.url("/echo"))
+        #expect(r.error == GAB_OK && r.status == 200, "\(r.message)")
+        #expect(r.body == data)
+        #expect(r.metrics.bytes_sent > UInt64(data.count))   // with the chunk framing
+        let headers = send(BodyWriter(Data("hello".utf8)), to: server.url("/headers")).text
+        #expect(headers.contains("Transfer-Encoding: chunked"))
+        #expect(!headers.contains("Content-Length") && !headers.contains("Expect"))
+    }
+
+    @Test func bodyOfKnownLengthSendsContentLength() {
+        let data = pattern(200_000)
+        let r = send(BodyWriter(data), to: server.url("/echo"), method: "PUT", known: true)
+        #expect(r.error == GAB_OK && r.body == data, "\(r.message)")
+        #expect(r.metrics.bytes_sent == UInt64(data.count))
+        let headers = send(BodyWriter(data), to: server.url("/headers"), known: true).text
+        #expect(headers.contains("Content-Length: 200000"))
+        #expect(!headers.contains("Transfer-Encoding") && !headers.contains("Expect"))
+    }
+
+    @Test func emptyBodyEndsAtOnce() {
+        let r = send(BodyWriter(Data()), to: server.url("/echo"))
+        #expect(r.error == GAB_OK && r.status == 200 && r.body.isEmpty)
+        #expect(r.wanted == [0])
+    }
+
+    @Test func eachWriteIsAskedForOnceTheOneBeforeIsTaken() {
+        let writer = BodyWriter(pattern(100_000), piece: 1000)
+        let r = send(writer, to: server.url("/echo"))
+        #expect(r.error == GAB_OK && r.body == writer.data)
+        #expect(r.wanted == Array(stride(from: 0, through: 100_000, by: 1000)))
+        #expect(writer.refused == 0)
+    }
+
+    @Test func trailersFollowAChunkedBody() {
+        let writer = BodyWriter(Data("hello".utf8), trailers: [("X-Checksum", "abc"), ("X-Two", "2")])
+        let r = send(writer, to: server.url("/echo-trailers"))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.text == "X-Checksum: abc\r\nX-Two: 2\r\n")
+    }
+
+    @Test func trailersThatCannotBeSentFailTheRequest() {
+        let tls = TestServer(tls: true, http2: true)
+        let client = Client(caFile: Resources.path("test-ca.pem"))
+        let r = send(BodyWriter(Data("hello".utf8), trailers: [("X-Checksum", "abc")]), to: tls.url("/echo"),
+                     client: client)
+        #expect(r.error == GAB_ERR_SEND && r.httpVersion == 20)
+        #expect(r.message.contains("trailers"))
+    }
+
+    @Test func bodyIsSentOverHTTP2() {
+        let tls = TestServer(tls: true, http2: true)
+        let client = Client(caFile: Resources.path("test-ca.pem"))
+        let data = pattern(500_000)
+        let r = send(BodyWriter(data), to: tls.url("/echo"), client: client)
+        #expect(r.error == GAB_OK && r.httpVersion == 20 && r.body == data, "\(r.message)")
+    }
+
+    @Test func bodyIsWrittenAgainAfterA307() {
+        let writer = BodyWriter(pattern(50_000))
+        let r = send(writer, to: server.url("/redirect-code/307?\(server.url("/echo"))"))
+        #expect(r.error == GAB_OK && r.status == 200 && r.metrics.redirects == 1)
+        #expect(r.body == writer.data)
+        #expect(r.wanted.filter { $0 == 0 }.count == 2)
+    }
+
+    @Test func bodyIsDroppedAfterA303() {
+        let writer = BodyWriter(pattern(50_000), piece: 1000)
+        let r = send(writer, to: server.url("/redirect-code/303?\(server.url("/method"))"))
+        #expect(r.error == GAB_OK && r.text == "GET")
+        #expect(writer.refused == 0)
+    }
+
+    @Test func bodyIsWrittenAgainWhenCurlSendsTheRequestAgain() {
+        let tls = TestServer(tls: true, http2: true)
+        let client = Client(caFile: Resources.path("test-ca.pem"))
+        let writer = BodyWriter(Data("streamed".utf8))
+        let r = send(writer, to: tls.url("/h2/refuse/41/1"), client: client)   // REFUSED_STREAM once
+        #expect(r.error == GAB_OK && r.text == "attempt 2: streamed", "\(r.message)")
+        #expect(r.wanted.filter { $0 == 0 }.count == 2)
+    }
+
+    @Test func requestsThatCannotStreamAreRefused() {
+        let wanting = Recorder()
+        wanting.onBodyWanted = { _ in }
+        #expect(client.start(server.url("/echo"), method: "HEAD", bodyStream: true, recorder: wanting).task == 0)
+        #expect(client.start(server.url("/echo"), method: "POST", body: Data("x".utf8), bodyStream: true,
+                             recorder: wanting).task == 0)
+        #expect(client.start(server.url("/echo"), method: "POST", bodyStream: true).task == 0)   // no on_body_wanted
+    }
+
+    @Test func writesAreCheckedAgainstTheBodySoFar() {
+        let r = Recorder()
+        r.onBodyWanted = { _ in }
+        client.start(server.url("/hang"), method: "POST", bodyStream: true, bodyLength: 10, recorder: r)
+        let raw = client.raw, task = r.task
+        func write(_ offset: UInt64, _ text: String) -> Bool {
+            Array(text.utf8).withUnsafeBytes { gab_client_write_body(raw, task, offset, $0.baseAddress, $0.count) }
+        }
+        #expect(!write(1, "abc"))                 // a gap after the 0 bytes written
+        #expect(write(0, "abc"))
+        #expect(write(0, "abc"))                  // all of it written already: skipped
+        #expect(write(2, "cde"))                  // "de" added
+        #expect(!write(5, "fghijk"))              // beyond the 10 bytes of body_length
+        #expect(!gab_client_end_body(raw, task, 5, nil, 0))   // short of body_length
+        #expect(write(5, "fghij"))
+        var trailer = gab_header(name: "X-A", value: "1")
+        #expect(!gab_client_end_body(raw, task, 10, &trailer, 1))   // trailers need an unknown length
+        #expect(!gab_client_end_body(raw, task, 9, nil, 0))
+        #expect(gab_client_end_body(raw, task, 10, nil, 0))
+        #expect(!gab_client_end_body(raw, task, 10, nil, 0))
+        #expect(!write(10, "x"))
+        #expect(!write(0, "a"))                   // ended: nothing more, not even old bytes
+        gab_client_cancel(raw, task)
+        #expect(r.wait() && r.error == GAB_ERR_CANCELLED)
+        #expect(!write(0, "a") && !gab_client_end_body(raw, task, 0, nil, 0))
+        #expect(!gab_client_write_body(raw, client.fetch(server.url("/get")).task, 0, nil, 0))
+    }
+
+    @Test func invalidTrailersAreRefused() {
+        let r = Recorder()
+        r.onBodyWanted = { _ in }
+        client.start(server.url("/hang"), method: "POST", bodyStream: true, recorder: r)
+        for (name, value) in [("Bad Name", "1"), ("X-A", "line\r\nbreak"), ("", "1")] {
+            name.withCString { n in
+                value.withCString { v in
+                    var trailer = gab_header(name: n, value: v)
+                    #expect(!gab_client_end_body(client.raw, r.task, 0, &trailer, 1))
+                }
+            }
+        }
+        #expect(gab_client_end_body(client.raw, r.task, 0, nil, 0))
+        gab_client_cancel(client.raw, r.task)
+        #expect(r.wait())
+    }
+
+    @Test func waitingForTheBodyTimesOutOrIsCancelled() {
+        let idle = Recorder()
+        idle.onBodyWanted = { _ in }
+        client.start(server.url("/echo"), method: "POST", bodyStream: true, timeout: 0.5, recorder: idle)
+        #expect(idle.wait() && idle.error == GAB_ERR_TIMEOUT)
+        #expect(idle.wanted == [0])
+        let cancelled = Recorder()
+        cancelled.onBodyWanted = { _ in }
+        client.start(server.url("/echo"), method: "POST", bodyStream: true, recorder: cancelled)
+        usleep(100_000)
+        gab_client_cancel(client.raw, cancelled.task)
+        #expect(cancelled.wait() && cancelled.error == GAB_ERR_CANCELLED)
+    }
+}

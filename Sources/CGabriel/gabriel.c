@@ -44,6 +44,7 @@
 #define WS_FRAGMENT (64u << 10)       /* messages are sent in frames of this size, so that
                                          PING, PONG and CLOSE can go between them */
 #define WS_NOTSENT_LOWAT (128 << 10)  /* unsent bytes a WebSocket's kernel buffer may hold */
+#define NO_OFFSET UINT64_MAX
 
 /* One WebSocket frame waiting to be sent. */
 typedef struct ws_frame {
@@ -105,6 +106,7 @@ typedef struct transfer {
     size_t body_length;
     bool has_body;
     bool has_file;                  /* the body is read from body_fd instead of body */
+    bool has_stream;                /* the body is written by the caller while it is sent (body_stream) */
     int body_fd;
     curl_off_t file_offset;         /* where the next read of body_fd starts */
     curl_off_t progress_sent;       /* body bytes last reported to on_upload_progress */
@@ -135,9 +137,18 @@ typedef struct transfer {
     bool retried;                   /* GAB_HTTP_3: sent again after a write met a closed connection */
     ws_socket *ws;                  /* non-NULL for a WebSocket */
     bool recv_paused;               /* on_body paused curl's receiving */
+    bool send_paused;               /* stream_read paused curl's sending */
+    uint64_t wanted;                /* offset last passed to on_body_wanted, NO_OFFSET for none */
+    bool trailers_sent;             /* curl took the stream's trailers */
 
     /* guarded by the client lock */
     bool pause_requested;           /* gab_client_pause_response: deliver no more of the body */
+    unsigned char *stream;          /* body_stream: bytes written that curl has not taken yet */
+    size_t stream_pos, stream_length, stream_cap; /* they are stream[stream_pos..stream_length] */
+    uint64_t stream_offset;         /* where stream[stream_pos] is in the body */
+    bool stream_ended;              /* gab_client_end_body was called */
+    bool stream_dropped;            /* a redirect turned the request into GET: writes are dropped */
+    struct curl_slist *stream_trailers; /* to send after the body, until curl takes them */
 } transfer;
 
 struct gab_client {
@@ -398,6 +409,8 @@ static void transfer_free(transfer *t) {
     free(t->url);
     free(t->body);
     if (t->has_file) close(t->body_fd);
+    free(t->stream);
+    curl_slist_free_all(t->stream_trailers);
     free(t);
 }
 
@@ -883,12 +896,84 @@ static int file_seek(void *user, curl_off_t offset, int origin) {
     return CURL_SEEKFUNC_OK;
 }
 
+/* Hands curl the body bytes the caller has written (body_stream). Asks for more with
+ * on_body_wanted once every byte written was taken, and pauses the upload while none are
+ * written; resume_paused resumes it when some are. */
+static size_t stream_read(char *buf, size_t size, size_t count, void *user) {
+    transfer *t = user;
+    gab_client *c = t->client;
+    size_t n = size * count;
+    pthread_mutex_lock(&c->lock);
+    if (n > t->stream_length - t->stream_pos) n = t->stream_length - t->stream_pos;
+    if (n) memcpy(buf, t->stream + t->stream_pos, n);
+    t->stream_pos += n;
+    t->stream_offset += n;
+    if (t->stream_pos == t->stream_length) t->stream_pos = t->stream_length = 0;
+    bool empty = t->stream_length == 0, ended = t->stream_ended;
+    uint64_t offset = t->stream_offset;
+    pthread_mutex_unlock(&c->lock);
+    if (!n && ended) return 0; /* the end of the body; curl asks for the trailers next */
+    if (empty && !ended && t->wanted != offset) {
+        t->wanted = offset;
+        t->callbacks.on_body_wanted(t->callbacks.context, offset);
+    }
+    if (n) return n;
+    t->send_paused = true;
+    return CURL_READFUNC_PAUSE;
+}
+
+/* The body must be sent again from offset (a redirect that keeps it, or a request sent
+ * again on a new connection): drops what was written, and asks for it again. */
+static void stream_rewind(transfer *t, uint64_t offset) {
+    gab_client *c = t->client;
+    pthread_mutex_lock(&c->lock);
+    t->stream_pos = t->stream_length = 0;
+    t->stream_offset = offset;
+    t->stream_ended = false;
+    curl_slist_free_all(t->stream_trailers);
+    t->stream_trailers = NULL;
+    pthread_mutex_unlock(&c->lock);
+    t->wanted = NO_OFFSET;
+    t->trailers_sent = false;
+}
+
+static int stream_seek(void *user, curl_off_t offset, int origin) {
+    transfer *t = user;
+    if (origin != SEEK_SET || offset < 0) return CURL_SEEKFUNC_CANTSEEK;
+    stream_rewind(t, (uint64_t)offset);
+    if (offset == 0) t->progress_sent = 0;
+    return CURL_SEEKFUNC_OK;
+}
+
+/* Called by curl after the last chunk of a chunked body; curl frees the list. */
+static int stream_send_trailers(struct curl_slist **list, void *user) {
+    transfer *t = user;
+    gab_client *c = t->client;
+    pthread_mutex_lock(&c->lock);
+    *list = t->stream_trailers;
+    t->stream_trailers = NULL;
+    pthread_mutex_unlock(&c->lock);
+    t->trailers_sent = true;
+    return CURL_TRAILERFUNC_OK;
+}
+
+/* Whether the caller ended the body with trailers that curl did not send: it sends them
+ * only after a chunked body, so not over HTTP/2 or HTTP/3. */
+static bool stream_trailers_lost(transfer *t) {
+    gab_client *c = t->client;
+    pthread_mutex_lock(&c->lock);
+    bool lost = t->stream_trailers != NULL && !t->trailers_sent;
+    pthread_mutex_unlock(&c->lock);
+    return lost;
+}
+
 static int on_progress(void *user, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
     (void)dltotal, (void)dlnow, (void)ultotal;
     transfer *t = user;
     if (ulnow < t->progress_sent) t->progress_sent = 0; /* curl sends a body in memory again */
     if (t->has_body && ulnow > t->progress_sent) {
         t->progress_sent = ulnow;
+        /* body_length 0 for a body_stream: its length is not known */
         t->callbacks.on_upload_progress(t->callbacks.context, (uint64_t)ulnow, (uint64_t)t->body_length);
     }
     return 0;
@@ -909,6 +994,15 @@ static void set_method(transfer *t) {
         curl_easy_setopt(e, CURLOPT_READDATA, t);
         curl_easy_setopt(e, CURLOPT_SEEKFUNCTION, file_seek);
         curl_easy_setopt(e, CURLOPT_SEEKDATA, t);
+    } else if (t->has_stream) { /* -1: chunked over HTTP/1.1 */
+        curl_easy_setopt(e, CURLOPT_POST, 1L);
+        curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, t->body_length ? (curl_off_t)t->body_length : (curl_off_t)-1);
+        curl_easy_setopt(e, CURLOPT_READFUNCTION, stream_read);
+        curl_easy_setopt(e, CURLOPT_READDATA, t);
+        curl_easy_setopt(e, CURLOPT_SEEKFUNCTION, stream_seek);
+        curl_easy_setopt(e, CURLOPT_SEEKDATA, t);
+        curl_easy_setopt(e, CURLOPT_TRAILERFUNCTION, stream_send_trailers);
+        curl_easy_setopt(e, CURLOPT_TRAILERDATA, t);
     } else if (sends_body(t)) {
         curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)t->body_length);
         curl_easy_setopt(e, CURLOPT_POSTFIELDS, t->body ? t->body : "");
@@ -1124,18 +1218,21 @@ static int ws_service(gab_client *c) {
     return ms < 0 ? 0 : ms > 1000 ? 1000 : (int)ms;
 }
 
-/* Resumes the requests paused in on_body whose caller asked to resume them. Returns
- * whether one was resumed. */
+/* Resumes the requests paused in on_body whose caller asked to resume them, and those paused
+ * in stream_read that have body bytes written or their end. Returns whether one was resumed. */
 static bool resume_paused(gab_client *c) {
     bool resumed = false;
     for (transfer *t = c->running; t; t = t->next) {
-        if (!t->recv_paused) continue;
+        if (!t->recv_paused && !t->send_paused) continue;
         pthread_mutex_lock(&c->lock);
-        bool resume = !t->pause_requested;
+        bool recv = t->recv_paused && !t->pause_requested;
+        bool send = t->send_paused && (t->stream_length > t->stream_pos || t->stream_ended);
         pthread_mutex_unlock(&c->lock);
-        if (!resume) continue;
-        t->recv_paused = false;
-        curl_easy_pause(t->easy, CURLPAUSE_CONT); /* may pass the kept data to on_body at once */
+        if (!recv && !send) continue;
+        if (recv) t->recv_paused = false;
+        if (send) t->send_paused = false;
+        /* may pass kept data to on_body, or ask stream_read, at once */
+        curl_easy_pause(t->easy, (t->recv_paused ? CURLPAUSE_RECV : 0) | (t->send_paused ? CURLPAUSE_SEND : 0));
         resumed = true;
     }
     return resumed;
@@ -1156,6 +1253,7 @@ static bool retry_on_new_connection(gab_client *c, transfer *t, CURLcode result)
     t->retried = true;
     t->file_offset = 0;
     t->progress_sent = 0;
+    if (t->has_stream) stream_rewind(t, 0);
     clear_headers(t);
     t->error[0] = '\0';
     curl_multi_remove_handle(c->multi, t->easy);
@@ -1204,6 +1302,10 @@ static struct curl_slist *redirect_headers(const transfer *t) {
     size_t safe_count = sizeof safe / sizeof *safe - (sends_body(t) ? 0 : 2);
     struct curl_slist *list = NULL;
     for (const struct curl_slist *h = t->request_headers; h; h = h->next) {
+        if (!strcmp(h->data, "Expect:")) { /* ours, for a body_stream: no Expect: 100-continue */
+            list = curl_slist_append(list, h->data);
+            continue;
+        }
         if (t->body_dropped && header_named(h->data, body_headers, sizeof body_headers / sizeof *body_headers)) continue;
         if (t->cross_origin && !header_named(h->data, safe, safe_count)) continue;
         list = curl_slist_append(list, h->data);
@@ -1282,6 +1384,11 @@ static void follow_redirect(gab_client *c, transfer *t) {
         t->method = strdup("GET");
         t->has_body = false; /* t->body stays allocated until t is freed */
         t->body_dropped = true;
+        if (t->has_stream) { /* the caller may still write: drop it */
+            pthread_mutex_lock(&c->lock);
+            t->stream_dropped = true;
+            pthread_mutex_unlock(&c->lock);
+        }
         curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, NULL);
         curl_easy_setopt(e, CURLOPT_POSTFIELDS, NULL);
         curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)-1);
@@ -1289,6 +1396,7 @@ static void follow_redirect(gab_client *c, transfer *t) {
     }
     t->file_offset = 0; /* a body sent again is sent from its start */
     t->progress_sent = 0;
+    if (t->has_stream && !t->body_dropped) stream_rewind(t, 0);
     if (t->cross_origin || t->body_dropped) {
         struct curl_slist *list = redirect_headers(t);
         curl_easy_setopt(e, CURLOPT_HTTPHEADER, list);
@@ -1433,6 +1541,8 @@ static void *network_main(void *arg) {
                        send error) when both attempts failed; one that failed on trust says more */
                     if (result == CURLE_ABORTED_BY_CALLBACK && t->file_error[0])
                         finish(c, t, GAB_ERR_INTERNAL, t->file_error);
+                    else if (result == CURLE_OK && t->has_stream && stream_trailers_lost(t))
+                        finish(c, t, GAB_ERR_SEND, "trailers not sent: only a chunked HTTP/1.1 body can carry them");
                     else if (result != CURLE_OK && !t->response_delivered && t->trust_failure[0])
                         finish(c, t, GAB_ERR_TLS, t->trust_failure);
                     else
@@ -1580,6 +1690,13 @@ static struct curl_slist *header_list(const gab_request *request, bool *has_cont
     return list;
 }
 
+static bool has_header(const gab_request *request, const char *name) {
+    for (size_t i = 0; i < request->header_count; i++)
+        if (request->headers[i].name && request->headers[i].value && !strcasecmp(request->headers[i].name, name))
+            return true;
+    return false;
+}
+
 /* Whether a file's data is not on the device, as for an iCloud file not downloaded yet. */
 static bool stat_dataless(const struct stat *st) {
 #ifdef SF_DATALESS
@@ -1631,7 +1748,16 @@ gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_c
     t->timeout = request->timeout;
     t->max_redirects = request->max_redirects;
     t->callbacks = *callbacks;
-    if (request->body_file) {
+    t->wanted = NO_OFFSET;
+    if (request->body_stream) {
+        bool head = request->method && !strcmp(request->method, "HEAD");
+        if (request->body || request->body_file || head || !callbacks->on_body_wanted) {
+            transfer_free(t);
+            return 0;
+        }
+        t->has_body = t->has_stream = true;
+        t->body_length = request->body_length;
+    } else if (request->body_file) {
         struct stat st;
         /* O_NONBLOCK: opening a FIFO would wait for a writer; only regular files are sent.
            A dataless file (an iCloud placeholder) is refused before it is opened: the network
@@ -1660,6 +1786,9 @@ gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_c
     /* curl would otherwise label every body application/x-www-form-urlencoded */
     if ((t->has_body || !strcmp(t->method, "POST")) && !has_content_type)
         t->request_headers = curl_slist_append(t->request_headers, "Content-Type:");
+    /* the body may depend on the response (a bidirectional stream): do not wait for a 100 */
+    if (t->has_stream && !has_header(request, "Expect"))
+        t->request_headers = curl_slist_append(t->request_headers, "Expect:");
     return enqueue(c, t);
 }
 
@@ -1673,6 +1802,72 @@ bool gab_client_cancel(gab_client *c, gab_task task) {
     }
     pthread_mutex_unlock(&c->lock);
     return live;
+}
+
+/* The body_stream request task, with the client lock held; NULL when there is none. */
+static transfer *find_stream(gab_client *c, gab_task task) {
+    transfer *t = task ? find_live(c, task) : NULL;
+    return t && t->has_stream ? t : NULL;
+}
+
+/* Where the next byte written must go in the body; with the client lock held. */
+static uint64_t stream_end(const transfer *t) { return t->stream_offset + (t->stream_length - t->stream_pos); }
+
+bool gab_client_write_body(gab_client *c, gab_task task, uint64_t offset, const void *data, size_t length) {
+    if (!c || (!data && length)) return false;
+    pthread_mutex_lock(&c->lock);
+    transfer *t = find_stream(c, task);
+    bool ok = t && (t->stream_dropped || (!t->stream_ended && offset <= stream_end(t)));
+    uint64_t skip = ok && !t->stream_dropped ? stream_end(t) - offset : length; /* bytes curl has already */
+    if (skip < length) {
+        size_t n = length - (size_t)skip;
+        ok = !t->body_length || stream_end(t) + n <= t->body_length;
+        if (ok) {
+            if (t->stream_length + n > t->stream_cap) {
+                memmove(t->stream, t->stream + t->stream_pos, t->stream_length - t->stream_pos);
+                t->stream_length -= t->stream_pos;
+                t->stream_pos = 0;
+                if (t->stream_length + n > t->stream_cap) {
+                    t->stream_cap = t->stream_length + n;
+                    t->stream = realloc(t->stream, t->stream_cap);
+                }
+            }
+            memcpy(t->stream + t->stream_length, (const unsigned char *)data + skip, n);
+            t->stream_length += n;
+            curl_multi_wakeup(c->multi);
+        }
+    }
+    pthread_mutex_unlock(&c->lock);
+    return ok;
+}
+
+bool gab_client_end_body(gab_client *c, gab_task task, uint64_t offset, const gab_header *trailers, size_t trailer_count) {
+    if (!c || (trailer_count && !trailers)) return false;
+    for (size_t i = 0; i < trailer_count; i++) {
+        const gab_header *h = &trailers[i];
+        if (!h->name || !h->value || !is_token(h->name) || !is_field_value(h->value)) return false;
+    }
+    struct curl_slist *list = NULL;
+    for (size_t i = 0; i < trailer_count; i++) {
+        size_t n = strlen(trailers[i].name) + strlen(trailers[i].value) + 3;
+        char *line = malloc(n);
+        snprintf(line, n, "%s: %s", trailers[i].name, trailers[i].value); /* curl wants ": " */
+        list = curl_slist_append(list, line);
+        free(line);
+    }
+    pthread_mutex_lock(&c->lock);
+    transfer *t = find_stream(c, task);
+    bool ok = t && (t->stream_dropped || (!t->stream_ended && offset == stream_end(t) &&
+                                          (t->body_length ? offset == t->body_length && !trailer_count : true)));
+    if (ok && !t->stream_dropped) {
+        t->stream_ended = true;
+        t->stream_trailers = list;
+        list = NULL;
+        curl_multi_wakeup(c->multi);
+    }
+    pthread_mutex_unlock(&c->lock);
+    curl_slist_free_all(list);
+    return ok;
 }
 
 bool gab_client_pause_response(gab_client *c, gab_task task, bool paused) {

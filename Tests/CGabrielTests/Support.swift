@@ -93,10 +93,12 @@ final class Client {
     deinit { gab_client_destroy(raw) }   // completes every started request before returning
 
     /// Starts a request and returns its recorder; strings are copied by the client.
+    /// With `bodyStream` the body is written through `recorder.onBodyWanted` (BodyWriter);
+    /// `bodyLength` 0 means its length is not known.
     @discardableResult
     func start(_ url: String, method: String = "GET", headers: [(String, String)] = [], body: Data? = nil,
-               bodyFile: String? = nil, timeout: Double = 10, maxRedirects: UInt32 = 10,
-               recorder: Recorder = Recorder()) -> Recorder {
+               bodyFile: String? = nil, bodyStream: Bool = false, bodyLength: Int = 0, timeout: Double = 10,
+               maxRedirects: UInt32 = 10, recorder: Recorder = Recorder()) -> Recorder {
         let names = headers.map { strdup($0.0)! }, values = headers.map { strdup($0.1)! }
         defer { (names + values).forEach { free($0) } }
         var cHeaders = zip(names, values).map { gab_header(name: $0, value: $1) }
@@ -114,6 +116,8 @@ final class Client {
                         let file = bodyFile.map { strdup($0)! }
                         defer { free(file) }
                         request.body_file = UnsafePointer(file)
+                        request.body_stream = bodyStream
+                        if bodyStream { request.body_length = bodyLength }
                         guard let body else { return gab_client_start(self.raw, &request, &callbacks) }
                         return body.withUnsafeBytes { b in
                             request.body = b.baseAddress ?? UnsafeRawPointer(bitPattern: 1)
@@ -166,7 +170,16 @@ final class Recorder: @unchecked Sendable {
     private var _progress: [(sent: UInt64, total: UInt64)] = []
     var progress: [(sent: UInt64, total: UInt64)] { lock.withLock { _progress } }
 
-    var task: gab_task = 0
+    private var _task: gab_task = 0
+    var task: gab_task {
+        get { lock.withLock { _task } }
+        set { lock.withLock { _task = newValue } }
+    }
+    /// Runs on the network thread after each on_body_wanted is recorded; set before the start.
+    var onBodyWanted: (@Sendable (UInt64) -> Void)?
+    private var _wanted: [UInt64] = []
+    /// The offsets passed to on_body_wanted.
+    var wanted: [UInt64] { lock.withLock { _wanted } }
     private var _events: [String] = []
     private var _status: Int = 0
     private var _httpVersion: Int = 0
@@ -260,7 +273,12 @@ final class Recorder: @unchecked Sendable {
                     r._events.append("trailers")
                     r._trailers = trailers
                 }
-            } : nil)
+            } : nil,
+            on_body_wanted: onBodyWanted == nil ? nil : { ctx, offset in
+                let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
+                r.lock.withLock { r._wanted.append(offset) }
+                r.onBodyWanted?(offset)
+            })
     }
 }
 

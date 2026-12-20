@@ -4,7 +4,8 @@
  *
  *   /get               200, body "GET /get"
  *   /method            body is the request method
- *   /echo              body is the request body
+ *   /echo              body is the request body (also a chunked one)
+ *   /echo-trailers     body is the trailer lines of a chunked request body
  *   /headers           body is the request header lines
  *   /headers-out       X-Custom: hello, X-Multi: a, X-Multi: b
  *   /status/<code>     responds with <code>

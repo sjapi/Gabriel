@@ -21,13 +21,20 @@ fixes without breaking changes.
 - C: `gab_callbacks.on_trailers` passes the trailer fields that follow a response
   body (HTTP/1.1 chunked, HTTP/2, HTTP/3), just before `on_complete`. Without it,
   trailers are dropped as before.
+- C: request bodies written while the request runs. With `gab_request.body_stream`,
+  `gab_callbacks.on_body_wanted` asks for the bytes from an offset, and
+  `gab_client_write_body` and `gab_client_end_body` give them, one write at a time
+  (backpressure). A body of unknown length goes out chunked over HTTP/1.1, where
+  trailer fields can follow it. A redirect that keeps the body, or a request curl
+  sends again on a new connection, asks for it again from 0.
 
 ### Changed
 
-- C: `gab_callbacks` has a new last field, `on_trailers`, so build again against the
-  new header. Code that sets the fields by name, or starts from `{0}`, builds as
+- C: `gab_callbacks` has new last fields, `on_trailers` and `on_body_wanted`, and
+  `gab_request` a new last field, `body_stream`, so build again against the new
+  header. Code that sets the fields by name, or starts from `{0}`, builds as
   before; Swift code that calls the memberwise `gab_callbacks(...)` init needs
-  `on_trailers: nil`.
+  `on_trailers: nil, on_body_wanted: nil`.
 
 ## [0.4.0] - 2026-12-21
 

@@ -90,6 +90,7 @@ typedef struct conn {
     double slow_start;             /* when the slow reading started (monotonic seconds) */
     size_t slow_bytes;             /* bytes read since then */
     bool capture;                  /* HTTP/2: conn_write collects the HTTP/1.1 response in out */
+    const char *trailers;          /* trailer lines of a chunked request body, for /echo-trailers */
     char *out;
     size_t out_len, out_cap;
 } conn;
@@ -277,6 +278,10 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
         return respond(c, 200, extra, body, body_len, head, false);
     }
     if (!strcmp(path, "/headers")) return respond(c, 200, NULL, headers, strlen(headers), head, false);
+    if (!strcmp(path, "/echo-trailers")) {
+        const char *t = c->trailers ? c->trailers : "";
+        return respond(c, 200, NULL, t, strlen(t), head, false);
+    }
     if (!strcmp(path, "/headers-out"))
         return respond(c, 200, "X-Custom: hello\r\nX-Multi: a\r\nX-Multi: b\r\n", "ok", 2, head, false);
     if (sscanf(path, "/status/%d", &arg) == 1) {
@@ -653,6 +658,36 @@ static void ws_loop(conn *c, const char *path, const char *headers) {
     free(msg);
 }
 
+/* Reads a chunked request body into *body and its trailer lines into *trailers. */
+static bool read_chunked(conn *c, char **body, size_t *body_len, char **trailers) {
+    size_t cap = 0, tlen = 0, tcap = 0;
+    append(trailers, &tlen, &tcap, "", 0);
+    for (;;) {
+        char *eol;
+        while (!(eol = c->len ? memmem(c->buf, c->len, "\r\n", 2) : NULL))
+            if (!fill(c)) return false;
+        size_t n = strtoul(c->buf, NULL, 16);
+        consume(c, (size_t)(eol - c->buf) + 2);
+        if (!n) break;
+        while (c->len < n + 2)
+            if (!fill(c)) return false;
+        append(body, body_len, &cap, c->buf, n);
+        consume(c, n + 2);
+    }
+    for (;;) { /* trailer lines up to a blank line */
+        char *eol;
+        while (!(eol = c->len ? memmem(c->buf, c->len, "\r\n", 2) : NULL))
+            if (!fill(c)) return false;
+        size_t n = (size_t)(eol - c->buf) + 2;
+        if (n == 2) {
+            consume(c, 2);
+            return true;
+        }
+        append(trailers, &tlen, &tcap, c->buf, n);
+        consume(c, n);
+    }
+}
+
 /* Reads and serves requests until the peer closes or keep-alive ends. */
 static void serve(conn *c) {
     for (;;) {
@@ -675,12 +710,26 @@ static void serve(conn *c) {
         size_t ex_len = 0;
         if (header_value(headers, "Expect", &ex_len)) conn_write(c, "HTTP/1.1 100 Continue\r\n\r\n", 25);
 
-        while (c->len < body_len) {
-            if (!fill(c)) { free(head); return; }
+        size_t te_len = 0;
+        const char *te = header_value(headers, "Transfer-Encoding", &te_len);
+        char *body = NULL, *trailers = NULL;
+        if (te && te_len == 7 && !strncasecmp(te, "chunked", 7)) {
+            if (!read_chunked(c, &body, &body_len, &trailers)) {
+                free(head);
+                free(body);
+                free(trailers);
+                return;
+            }
+            if (!body) body = calloc(1, 1);
+        } else {
+            while (c->len < body_len) {
+                if (!fill(c)) { free(head); return; }
+            }
+            body = malloc(body_len + 1);
+            memcpy(body, c->buf, body_len);
+            consume(c, body_len);
         }
-        char *body = malloc(body_len + 1);
-        memcpy(body, c->buf, body_len);
-        consume(c, body_len);
+        c->trailers = trailers;
 
         /* keep only the header lines for /headers */
         char *blank = strstr(headers, "\r\n\r\n");
@@ -689,11 +738,14 @@ static void serve(conn *c) {
             ws_serve(c, path, headers);
             free(head);
             free(body);
+            free(trailers);
             return;
         }
         bool keep = handle(c, method, path, headers, body, body_len);
         free(head);
         free(body);
+        free(trailers);
+        c->trailers = NULL;
         if (!keep) return;
     }
 }
