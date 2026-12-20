@@ -57,7 +57,11 @@ import Testing
         let client = Client(caFile: Resources.path("test-ca.pem"))
         let paused = Recorder()
         nonisolated(unsafe) let raw = client.raw
-        paused.onResponse = { gab_client_pause_response(raw, paused.task, true) }
+        paused.onResponse = {
+            // on_response has no task, and could in theory come before start sets it
+            while paused.task == 0 { usleep(100) }
+            gab_client_pause_response(raw, paused.task, true)
+        }
         client.start(tls.url("/bytes/500000"), recorder: paused)
         let deadline = Date().addingTimeInterval(5)
         while paused.events.isEmpty && Date() < deadline { usleep(1000) }   // paused from here on
