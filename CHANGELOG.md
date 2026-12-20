@@ -36,10 +36,13 @@ fixes without breaking changes.
 
 - `Gabriel.Body` has a new case, `.file`: a `switch` over it with no `default`
   needs one more case.
-- C: `gab_callbacks` has a new last field, `on_upload_progress`. Code that sets
-  the fields by name, or starts from `{0}`, builds as before; Swift code that
-  calls the memberwise `gab_callbacks(...)` init needs `on_upload_progress: nil`.
-  Build again against the new header: the struct is larger.
+- C: two structs have a new last field, so build again against the new header:
+  both are larger. `gab_request` has `body_file`; code that starts from
+  `gab_request_make()`, or sets the fields by name, builds as before, and Swift
+  code that calls the memberwise `gab_request(...)` init needs `body_file: nil`.
+  `gab_callbacks` has `on_upload_progress`; code that sets the fields by name,
+  or starts from `{0}`, builds as before, and Swift code that calls the
+  memberwise `gab_callbacks(...)` init needs `on_upload_progress: nil`.
 
 ## [0.3.0] - 2026-12-13
 

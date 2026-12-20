@@ -111,15 +111,6 @@ typedef struct gab_request {
     size_t header_count;             /**< number of headers */
     const void *body;                /**< request body or NULL; copied when the request starts */
     size_t body_length;              /**< body size in bytes */
-    const char *body_file;           /**< path of a regular file to send as the body in place of body, or
-                                          NULL. It is opened when the request starts (gab_client_start
-                                          returns 0 when it cannot be, when body is set too, or for HEAD), and read
-                                          in pieces while it is sent, so it is never held in memory. Its
-                                          size is taken then: the file must not change while it is sent;
-                                          a read that fails, or a file that got shorter, fails the request
-                                          with GAB_ERR_INTERNAL.
-                                          Sent again from its start after a redirect that keeps the body.
-                                          gab_ws_open refuses it */
     double timeout;                  /**< whole transfer, seconds; 0: no limit */
     uint32_t max_redirects;          /**< 0: redirects are returned, not followed. Followed are 301, 302,
                                           303, 307 and 308; others, 300 and 304 too, are returned.
@@ -135,6 +126,15 @@ typedef struct gab_request {
                                           Content-* headers; other redirects send the method and the body
                                           again, also to another origin. A request to an https URL never
                                           follows one to http: it fails with GAB_ERR_PROTOCOL */
+    const char *body_file;           /**< path of a regular file to send as the body in place of body, or
+                                          NULL. It is opened when the request starts (gab_client_start
+                                          returns 0 when it cannot be, when body is set too, or for HEAD), and read
+                                          in pieces while it is sent, so it is never held in memory. Its
+                                          size is taken then: the file must not change while it is sent;
+                                          a read that fails, or a file that got shorter, fails the request
+                                          with GAB_ERR_INTERNAL.
+                                          Sent again from its start after a redirect that keeps the body.
+                                          gab_ws_open refuses it */
 } gab_request;
 
 /** A request with no body, a 60 s timeout and up to 10 redirects. */
