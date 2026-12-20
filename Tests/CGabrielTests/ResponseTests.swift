@@ -79,6 +79,12 @@ import Testing
         #expect(dropped.events == ["response", "data", "complete"] && dropped.header("X-One").isEmpty)
     }
 
+    @Test func trailersOfAnEmptyBodyAreDroppedWithoutOnTrailers() {
+        let r = client.fetch(server.url("/trailers-only"))
+        #expect(r.error == GAB_OK && r.events == ["response", "complete"])
+        #expect(r.header("X-One").isEmpty)
+    }
+
     @Test func trailersOfAReturnedRedirect() {
         let r = client.fetch(server.url("/trailer-location"), maxRedirects: 0, recorder: Recorder(trailers: true))
         #expect(r.status == 301 && r.text == "moved")

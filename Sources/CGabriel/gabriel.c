@@ -501,10 +501,13 @@ static size_t on_header(char *line, size_t size, size_t count, void *user) {
     const char *v = colon + 1, *end = line + len;
     while (v < end && (*v == ' ' || *v == '\t')) v++;
     while (end > v && (end[-1] == '\r' || end[-1] == '\n' || end[-1] == ' ')) end--;
-    if (!t->in_head && t->callbacks.on_trailers) /* after the body: a trailer */
-        add_field(&t->trailers, &t->trailer_count, &t->trailer_cap, line, (size_t)(colon - line), v, (size_t)(end - v));
-    else
+    if (!t->in_head) { /* after the body: a trailer, never a header, dropped without on_trailers */
+        if (t->callbacks.on_trailers)
+            add_field(&t->trailers, &t->trailer_count, &t->trailer_cap, line, (size_t)(colon - line), v,
+                      (size_t)(end - v));
+    } else {
         add_field(&t->headers, &t->header_count, &t->header_cap, line, (size_t)(colon - line), v, (size_t)(end - v));
+    }
     return len;
 }
 

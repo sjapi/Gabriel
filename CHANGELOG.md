@@ -39,6 +39,10 @@ fixes without breaking changes.
   header. Code that sets the fields by name, or starts from `{0}`, builds as
   before; Swift code that calls the memberwise `gab_callbacks(...)` init needs
   `on_trailers: nil, on_body_wanted: nil`.
+- Trailer fields of a response are never passed as header fields. Before, those of
+  a chunked response with an empty body came with its headers (in `on_response`,
+  and in a `GabrielNet` response's `headers`); now they go to `on_trailers`, or
+  are dropped without it, as for any other body.
 
 ## [0.4.0] - 2026-12-21
 
