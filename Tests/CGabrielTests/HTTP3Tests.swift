@@ -154,6 +154,24 @@ struct HTTP3Tests {
         #expect(recorders.filter { $0.metrics.reused_connection }.count == 19)
     }
 
+    @Test func pausedStreamDoesNotHoldUpTheConnection() {
+        let client = client()
+        let paused = Recorder()
+        nonisolated(unsafe) let raw = client.raw
+        paused.onResponse = { gab_client_pause_response(raw, paused.task, true) }
+        client.start(server.url("/bytes/500000"), recorder: paused)
+        let deadline = Date().addingTimeInterval(5)
+        while paused.events.isEmpty && Date() < deadline { usleep(1000) }   // paused from here on
+        let other = client.fetch(server.url("/bytes/1000"))
+        #expect(other.error == GAB_OK && other.httpVersion == 30, "\(other.message)")
+        #expect(other.body == pattern(1000) && other.metrics.reused_connection)
+        #expect(server.h3Connections == 1)
+        #expect(paused.body.isEmpty && paused.completions == 0)
+        gab_client_pause_response(client.raw, paused.task, false)
+        #expect(paused.wait() && paused.error == GAB_OK, "\(paused.message)")
+        #expect(paused.httpVersion == 30 && paused.body == pattern(500_000))
+    }
+
     @Test func streamsRunConcurrently() {
         let client = client()
         _ = client.fetch(server.url("/get"))   // open the connection first
