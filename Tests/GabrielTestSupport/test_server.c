@@ -714,6 +714,11 @@ static void serve(conn *c) {
         if (!strncmp(path, "/early/", 7)) { /* answers before reading the request body */
             int code = atoi(path + 7);
             free(head);
+            if (code == 204) { /* no body, and no Content-Length */
+                bool sent = conn_write(c, "HTTP/1.1 204 No Content\r\n\r\n", 27);
+                while (sent && fill(c)) c->len = 0;
+                return;
+            }
             bool sent = respond(c, code, code >= 300 && code < 400 ? "Location: /method\r\n" : NULL, "early", 5, true,
                                 false) &&
                         sleep_ms(c->server, 1000) && conn_write(c, "early", 5);

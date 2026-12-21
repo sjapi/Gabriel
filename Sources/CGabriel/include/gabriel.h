@@ -158,7 +158,11 @@ typedef struct gab_request {
                                           the response (a bidirectional stream) works. A redirect that keeps
                                           the body, or a request sent again on a new connection, asks for it
                                           again (on_body_wanted); one that turns the request into GET drops it.
-                                          A body sent again must have the same bytes each time */
+                                          A body sent again must have the same bytes each time.
+                                          A response that is complete before the body is ends the request with
+                                          GAB_OK, and the rest of the body is not sent. The exception is a
+                                          chunked 2xx response over HTTP/1.1: the request then ends only once
+                                          the body has, or with its timeout */
     gab_tls_version tls_min;         /**< the lowest TLS version an https:// request may use */
     gab_tls_version tls_max;         /**< the highest; GAB_TLS_1_2 keeps a GAB_HTTP_3 client on TCP (QUIC is
                                           TLS 1.3 only). gab_client_start refuses tls_min above tls_max;

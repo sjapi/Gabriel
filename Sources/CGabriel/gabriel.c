@@ -121,6 +121,7 @@ typedef struct transfer {
     uint32_t redirects;             /* followed so far */
     bool redirecting;               /* the latest response head is a redirect to follow */
     size_t redirect_body;           /* bytes of its body dropped so far */
+    bool final_head;                /* the latest response head is whole, and not a 1xx */
     bool in_head;                   /* between a status line and the blank line after it (not trailers) */
     bool https_only;                /* the first request was https: never follow to http */
     bool cross_origin;              /* a redirect left the first request's origin */
@@ -469,6 +470,7 @@ static size_t on_header(char *line, size_t size, size_t count, void *user) {
     if (len >= 5 && !strncmp(line, "HTTP/", 5)) { /* a new response head starts (redirect, 100-continue) */
         clear_headers(t);
         t->in_head = true;
+        t->final_head = false;
         return len;
     }
     if (!t->ws && (line[0] == '\r' || line[0] == '\n')) { /* end of a response head, or of trailers */
@@ -476,6 +478,7 @@ static size_t on_header(char *line, size_t size, size_t count, void *user) {
         t->in_head = false;
         long status = 0;
         curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &status);
+        t->final_head = status >= 200;
         /* the redirects browsers follow (Fetch); 300 and 304 go to the caller. curl works out
            where it would go (CURLINFO_REDIRECT_URL) only once the transfer is done */
         t->redirecting = t->max_redirects > 0 && (status == 301 || status == 302 || status == 303 || status == 307 ||
@@ -1278,6 +1281,23 @@ static bool retry_on_new_connection(gab_client *c, transfer *t, CURLcode result)
     return curl_multi_add_handle(c->multi, t->easy) == CURLM_OK;
 }
 
+/* Whether the whole HTTP/1.1 response to a body_stream request has arrived while its body is
+ * still being sent: call it for a transfer that curl has not completed. curl then goes on
+ * sending, and waits for a caller that may have nothing more to write until the timeout. Over
+ * HTTP/2 and HTTP/3 it stops sending at the end of the response, and so does Gabriel here. Only
+ * for a response with a Content-Length or without a body: curl does not tell when the last
+ * chunk of a chunked one came. */
+static bool answered_early(const transfer *t) {
+    if (!t->has_stream || t->body_dropped || !t->final_head || t->redirecting || t->recv_paused) return false;
+    long version = 0;
+    curl_off_t length = -1, received = 0;
+    curl_easy_getinfo(t->easy, CURLINFO_HTTP_VERSION, &version);
+    if (version != CURL_HTTP_VERSION_1_1 && version != CURL_HTTP_VERSION_1_0) return false;
+    curl_easy_getinfo(t->easy, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &length); /* 0 for a 204 */
+    curl_easy_getinfo(t->easy, CURLINFO_SIZE_DOWNLOAD_T, &received); /* before decoding, as length */
+    return length >= 0 && received >= length;
+}
+
 /* Whether two absolute URLs have the same origin (RFC 6454): scheme, host and port,
  * the scheme's default port filled in, compared ignoring case. */
 static bool same_origin(const char *a, const char *b) {
@@ -1425,6 +1445,7 @@ static void follow_redirect(gab_client *c, transfer *t) {
     }
     if (t->timeout > 0) curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, left * 1000 < 1 ? 1L : (long)(left * 1000));
     t->redirecting = false;
+    t->final_head = false;
     t->error[0] = '\0';
     clear_headers(t);
     if (curl_multi_add_handle(c->multi, e) != CURLM_OK) finish(c, t, GAB_ERR_INTERNAL, "could not add transfer");
@@ -1569,6 +1590,10 @@ static void *network_main(void *arg) {
                         finish(c, t, map_error(result), result == CURLE_OK ? "" : (t->error[0] ? t->error : curl_easy_strerror(result)));
                 }
             }
+        }
+        for (transfer *t = c->running, *next; t; t = next) {
+            next = t->next;
+            if (answered_early(t)) finish(c, t, GAB_OK, ""); /* closes the connection */
         }
         /* GAB_HTTP_3: curl keeps racing QUIC after the TCP attempt failed, until QUIC fails
            too or the connect timeout ends it. A certificate or pin that is not trusted fails

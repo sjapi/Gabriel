@@ -151,6 +151,40 @@ final class BodyWriter: @unchecked Sendable {
         #expect(r.error == GAB_OK && r.status == 413 && r.text == "early", "\(r.message)")
     }
 
+    /// Curl alone goes on sending after an early 2xx, and waits for the body until the timeout.
+    @Test(arguments: [0, 1000]) func aCompleteResponseEndsTheRequestBeforeItsBody(length: Int) {
+        let r = Recorder()   // never writes
+        r.onBodyWanted = { _, _ in }
+        client.start(server.url("/early/200"), method: "POST", bodyStream: true, bodyLength: length, timeout: 8, recorder: r)
+        #expect(r.wait() && r.error == GAB_OK, "\(r.message)")
+        #expect(r.status == 200 && r.text == "early" && r.completions == 1)
+        // that connection still owes the server a body: it is not used again
+        let next = client.fetch(server.url("/get"))
+        #expect(next.error == GAB_OK && !next.metrics.reused_connection && server.connections == 2)
+    }
+
+    @Test func anEarlyResponseWithoutABodyEndsTheRequest() {
+        let r = Recorder()
+        r.onBodyWanted = { _, _ in }
+        client.start(server.url("/early/204"), method: "POST", bodyStream: true, timeout: 8, recorder: r)
+        #expect(r.wait() && r.error == GAB_OK && r.status == 204 && r.body.isEmpty, "\(r.message)")
+    }
+
+    @Test func aPausedEarlyResponseIsDeliveredBeforeItEndsTheRequest() {
+        let r = Recorder()
+        nonisolated(unsafe) let raw = client.raw
+        r.onBodyWanted = { _, _ in }
+        r.onResponse = {
+            while r.task == 0 { usleep(100) }
+            gab_client_pause_response(raw, r.task, true)
+        }
+        client.start(server.url("/early/200"), method: "POST", bodyStream: true, recorder: r)
+        #expect(!r.wait(1.5))   // the body came after 1 s
+        #expect(r.events == ["response"])
+        gab_client_pause_response(client.raw, r.task, false)
+        #expect(r.wait() && r.error == GAB_OK && r.text == "early", "\(r.message)")
+    }
+
     @Test func trailersOfABodyDroppedByA303AreDroppedToo() {
         let (r, accepted) = endAfterTheHead(server.url("/early/303"), redirect: true)
         #expect(accepted)
