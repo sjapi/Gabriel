@@ -5,9 +5,12 @@ import Foundation
 ///
 ///   /echo       200, the request body; X-Trailers: the request trailers, as "name: value; ..."
 ///   /307        307 to /echo, after reading the body
+///   /early-307  307 to /echo, before the body ends: when `answer` is signalled
+///   /early-200  200 "early" at once, then reads until the client closes
 ///   /drop       closes the connection once the request head is read
 final class EchoServer: @unchecked Sendable {
     let port: Int
+    let answer = DispatchSemaphore(value: 0)
     private let listener: Int32
 
     init() {
@@ -25,9 +28,9 @@ final class EchoServer: @unchecked Sendable {
         }
         self.listener = listener
         port = Int(UInt16(bigEndian: addr.sin_port))
-        Thread.detachNewThread { [listener] in
+        Thread.detachNewThread { [listener, answer] in
             while case let fd = accept(listener, nil, nil), fd >= 0 {
-                Thread.detachNewThread { Connection(fd).serve() }
+                Thread.detachNewThread { Connection(fd, answer).serve() }
             }
         }
     }
@@ -39,9 +42,13 @@ final class EchoServer: @unchecked Sendable {
 
     private final class Connection {
         let fd: Int32
+        let answer: DispatchSemaphore
         var input: [UInt8] = []
 
-        init(_ fd: Int32) { self.fd = fd }
+        init(_ fd: Int32, _ answer: DispatchSemaphore) {
+            self.fd = fd
+            self.answer = answer
+        }
 
         func serve() {
             defer { close(fd) }
@@ -53,6 +60,17 @@ final class EchoServer: @unchecked Sendable {
                     return (line[..<colon].lowercased(), line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
                 }, uniquingKeysWith: { $1 })
                 if path == "/drop" { return }   // closes without reading the body
+                if path == "/early-200" {
+                    _ = respond(Array("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nearly".utf8))
+                    while fill() {}
+                    return
+                }
+                if path == "/early-307" {
+                    answer.wait()
+                    _ = respond(Array("HTTP/1.1 307 Temporary Redirect\r\nLocation: /echo\r\nContent-Length: 0\r\n\r\n".utf8))
+                    while fill() {}
+                    return
+                }
                 var body: [UInt8] = []
                 var trailers: [String] = []
                 if headers["transfer-encoding"] == "chunked" {
@@ -73,8 +91,12 @@ final class EchoServer: @unchecked Sendable {
                     Array("HTTP/1.1 200 OK\r\nContent-Length: \(body.count)\r\nX-Trailers: \(trailers.joined(separator: "; "))\r\n\r\n".utf8) + body
                 default: Array("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".utf8)
                 }
-                guard response.withUnsafeBytes({ send(fd, $0.baseAddress, $0.count, 0) }) == response.count else { return }
+                guard respond(response) else { return }
             }
+        }
+
+        private func respond(_ bytes: [UInt8]) -> Bool {
+            bytes.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) } == bytes.count
         }
 
         /// The bytes up to `end`, which is consumed too; nil when the peer closed.

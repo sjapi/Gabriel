@@ -200,6 +200,46 @@ import Testing
         #expect(running(client) == 0)
     }
 
+    /// The producer of the first attempt waits for something of its own when the 307 comes.
+    @available(anyAppleOS 27.0, *)
+    @Test func aWaitingProducerIsCancelledWhenTheBodyIsSentAgain() async throws {
+        let client = GabrielHTTPClient()
+        let server = EchoServer()
+        let runs = Atomic(0), cancelled = Atomic(false)
+        let start = ContinuousClock.now
+        let echo = try await send(to: "/early-307", of: server, client: client, body: .restartable { writer in
+            let first = runs.add(1, ordering: .relaxed).newValue == 1
+            var writer = writer
+            var buffer = UniqueArray<UInt8>(copying: "hello".utf8)
+            try await writer.write(buffer: &buffer)
+            if first {
+                server.answer.signal()
+                do { try await Task.sleep(for: .seconds(30)) } catch {
+                    cancelled.store(true, ordering: .relaxed)
+                    throw error
+                }
+            }
+            try await writer.finish(trailer: nil)
+        })
+        #expect(String(decoding: echo.body, as: UTF8.self) == "hello")
+        #expect(runs.load(ordering: .relaxed) == 2 && cancelled.load(ordering: .relaxed))
+        #expect(ContinuousClock.now - start < .seconds(10))
+        #expect(running(client) == 0)
+    }
+
+    /// The handler reads to the end of the response while the producer waits.
+    @available(anyAppleOS 27.0, *)
+    @Test func aCompleteResponseEndsTheRequestBeforeItsBody() async throws {
+        let client = GabrielHTTPClient()
+        let start = ContinuousClock.now
+        let early = try await send(to: "/early-200", client: client, body: .restartable { _ in
+            try await Task.sleep(for: .seconds(30))
+        })
+        #expect(String(decoding: early.body, as: UTF8.self) == "early")
+        #expect(ContinuousClock.now - start < .seconds(10))
+        #expect(running(client) == 0)
+    }
+
     @available(anyAppleOS 27.0, *)
     /// Curl sends a body again only from its start (stream_seek is called with 0 alone).
     @Test func seekableBodyIsProducedAgainFromTheStart() async throws {

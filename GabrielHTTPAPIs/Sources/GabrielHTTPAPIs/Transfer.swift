@@ -51,6 +51,8 @@ final class Transfer: Sendable {
         var taken: UInt64 = 0                // curl has taken the body up to here
         var startWaiter: CheckedContinuation<Void, Never>?
         var writeWaiter: CheckedContinuation<Void, Never>?
+        var produced = -1                    // the last generation whose producer returned
+        var producerWaiter: CheckedContinuation<Void, Never>?
     }
 
     /// Thrown to a producer whose request ended or whose body curl wants again.
@@ -200,24 +202,51 @@ final class Transfer: Sendable {
     // MARK: request body
 
     /// Runs the body's producer each time curl asks for the body from its start, until the
-    /// request ends.
+    /// request ends. A producer whose bytes curl no longer wants is cancelled, as it may wait
+    /// for something of its own; the next one starts once it has returned.
     func send(_ body: HTTPClientRequestBody<GabrielHTTPClient.Writer>) async {
-        while let start = await nextStart() {
-            let writer = GabrielHTTPClient.Writer(self, generation: start.generation,
-                                                  offset: body.isSeekable ? start.offset : 0)
-            do {
-                if body.isSeekable {
-                    try await body.produce(offset: Int64(start.offset), into: writer)
+        while let (offset, generation) = await nextStart() {
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await self.produce(body, from: offset, generation: generation) }
+                await waitForProducer(generation)
+                group.cancelAll()
+            }
+        }
+    }
+
+    private func produce(_ body: HTTPClientRequestBody<GabrielHTTPClient.Writer>, from offset: UInt64,
+                         generation: Int) async {
+        let writer = GabrielHTTPClient.Writer(self, generation: generation, offset: body.isSeekable ? offset : 0)
+        do {
+            if body.isSeekable {
+                try await body.produce(offset: Int64(offset), into: writer)
+            } else {
+                try await body.produce(into: writer)
+            }
+            if !state.withLock({ $0.ended || $0.generation != generation }) {
+                fail(Gabriel.Error(.invalidArgument, "the request body was not finished"), generation)
+            }
+        } catch is Stopped {
+            // ours: the request ended, or curl wants the body again
+        } catch {
+            fail(error, generation)
+        }
+        state.withLock { s in
+            s.produced = generation
+            s.producerWaiter.take()?.resume()
+        }
+    }
+
+    /// Returns once the producer of `generation` has returned, or is no longer wanted: curl
+    /// wants the body again, or the request ended.
+    private func waitForProducer(_ generation: Int) async {
+        await withCheckedContinuation { c in
+            state.withLock { s in
+                if s.produced == generation || s.generation != generation || s.outcome != nil {
+                    c.resume()
                 } else {
-                    try await body.produce(into: writer)
+                    s.producerWaiter = c
                 }
-                if !state.withLock({ $0.ended || $0.generation != start.generation }) {
-                    fail(Gabriel.Error(.invalidArgument, "the request body was not finished"), start.generation)
-                }
-            } catch is Stopped {
-                // ours: the request ended, or curl wants the body again
-            } catch {
-                fail(error, start.generation)
             }
         }
     }
@@ -344,6 +373,7 @@ final class Transfer: Sendable {
                 s.start = (offset, s.generation)
                 s.written = s.seekable ? offset : 0
                 s.ended = false
+                s.producerWaiter.take()?.resume()
             }
             s.taken = offset
             s.startWaiter.take()?.resume()
@@ -362,6 +392,7 @@ final class Transfer: Sendable {
             if let failure { s.headWaiter.take()?.resume(throwing: failure) }
             s.readWaiter.take()?.resume()
             s.startWaiter.take()?.resume()
+            s.producerWaiter.take()?.resume()
             s.writeWaiter.take()?.resume()
             defer { s.doneWaiters = [] }
             return s.doneWaiters
