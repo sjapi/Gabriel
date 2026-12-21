@@ -12,6 +12,42 @@ fixes without breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- C: `gab_client_pause_response` pauses and resumes the response body of a running
+  request, so that a reader slower than the network holds it up instead of buffering
+  it all: while paused, `on_data` is not called and curl stops reading. Over HTTP/2
+  and HTTP/3 only that request's stream waits.
+- C: `gab_callbacks.on_trailers` passes the trailer fields that follow a response
+  body (HTTP/1.1 chunked, HTTP/2, HTTP/3), just before `on_complete`. Without it,
+  trailers are dropped as before.
+- C: request bodies written while the request runs. With `gab_request.body_stream`,
+  `gab_callbacks.on_body_wanted` asks for the bytes from an offset (with the task,
+  as it can come before `gab_client_start` returns), and `gab_client_write_body`
+  and `gab_client_end_body` give them, one write at a time (backpressure). A body
+  of unknown length goes out chunked over HTTP/1.1, where trailer fields can follow
+  it. A redirect that keeps the body, or a request curl sends again on a new
+  connection, asks for it again from 0. A response that is complete before the body
+  ends the request, and the rest of the body is not sent, except after a chunked 2xx
+  one over HTTP/1.1. Headers that contradict
+  the body's framing (`Transfer-Encoding`, another `Content-Length`) are refused.
+- C: `gab_request.tls_min` and `tls_max` choose the lowest and highest TLS version
+  of a request (`GAB_TLS_1_2`, `GAB_TLS_1_3`); 0 keeps the default, TLS 1.2 and up.
+- `GabrielHTTPAPIs/`, a package of its own: `GabrielHTTPClient`, a prototype client
+  for the proposed Swift HTTP API (Swift 6.4, macOS and iOS 27). See its `NOTES.md`.
+
+### Changed
+
+- C: `gab_callbacks` has new last fields, `on_trailers` and `on_body_wanted`, and
+  `gab_request` new last fields, `body_stream`, `tls_min` and `tls_max`, so build
+  again against the new header. Code that sets the fields by name, or starts from
+  `{0}`, builds as before; Swift code that calls the memberwise `gab_callbacks(...)`
+  init needs `on_trailers: nil, on_body_wanted: nil`.
+- Trailer fields of a response are never passed as header fields. Before, those of
+  a response with an empty body (HTTP/1.1 chunked, HTTP/2, HTTP/3) came with its
+  headers (in `on_response`, and in a `GabrielNet` response's `headers`); now they
+  go to `on_trailers`, or are dropped without it, as for any other body.
+
 ## [0.4.0] - 2026-12-21
 
 This release is 0.4.0, not 0.3.1: the changes below under "Changed" can

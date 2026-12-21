@@ -41,6 +41,13 @@ struct HTTP3Tests {
         #expect(server.h3Connections == 0)
     }
 
+    @Test func tls12AtMostStaysOnTCP() {
+        let r = client().fetch(server.url("/get"), tls: (GAB_TLS_DEFAULT, GAB_TLS_1_2))
+        #expect(r.error == GAB_OK, "\(r.message)")
+        #expect(r.httpVersion == 20)
+        #expect(server.h3Connections == 0)
+    }
+
     @Test func plainHTTPUsesHTTP1() {
         let plain = TestServer()
         let r = client().fetch(plain.url("/get"))
@@ -145,6 +152,28 @@ struct HTTP3Tests {
         }
         #expect(server.h3Connections == 1)
         #expect(recorders.filter { $0.metrics.reused_connection }.count == 19)
+    }
+
+    @Test func pausedStreamDoesNotHoldUpTheConnection() {
+        let client = client()
+        let paused = Recorder()
+        nonisolated(unsafe) let raw = client.raw
+        paused.onResponse = {
+            // on_response has no task, and could in theory come before start sets it
+            while paused.task == 0 { usleep(100) }
+            gab_client_pause_response(raw, paused.task, true)
+        }
+        client.start(server.url("/bytes/500000"), recorder: paused)
+        let deadline = Date().addingTimeInterval(5)
+        while paused.events.isEmpty && Date() < deadline { usleep(1000) }   // paused from here on
+        let other = client.fetch(server.url("/bytes/1000"))
+        #expect(other.error == GAB_OK && other.httpVersion == 30, "\(other.message)")
+        #expect(other.body == pattern(1000) && other.metrics.reused_connection)
+        #expect(server.h3Connections == 1)
+        #expect(paused.body.isEmpty && paused.completions == 0)
+        gab_client_pause_response(client.raw, paused.task, false)
+        #expect(paused.wait() && paused.error == GAB_OK, "\(paused.message)")
+        #expect(paused.httpVersion == 30 && paused.body == pattern(500_000))
     }
 
     @Test func streamsRunConcurrently() {
