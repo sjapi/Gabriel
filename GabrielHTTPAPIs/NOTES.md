@@ -29,6 +29,9 @@ On macOS 26, `swift test` builds but skips every test ("Requires anyAppleOS
 target) and run with the Swift 6.4 toolchain's runtime on
 `DYLD_LIBRARY_PATH`, the tests do run; macOS 26's own runtime crashes in them.
 
+Gabriel's CI does not build this package or run its tests: its runners have no
+Swift 6.4. Green checks there are about `CGabriel` and `GabrielNet` only.
+
 ## How it maps onto the C client
 
 - Response body: `on_data` fills a buffer that the `Reader` empties, all of it
@@ -39,8 +42,9 @@ target) and run with the Swift 6.4 toolchain's runtime on
   memory. Without `knownLength` HTTP/1.1 sends the body chunked, and the
   writer's final element goes out as trailers (`gab_client_end_body`).
 - Sending the body again: when curl asks for bytes already written (a 307 or
-  308, or a request sent again on a new connection), the writer of the old
-  attempt throws and the producer runs again from the start. Curl sends a body
+  308, or a request sent again on a new connection), the producer of the old
+  attempt is cancelled and its writer throws; once it has returned, the
+  producer runs again from the start. Curl sends a body
   again only from its start (Gabriel never resumes an upload), so
   `produce(offset:into:)` of a seekable body gets offset 0 as well. The
   producer must write the same bytes on every run: in a narrow race a write of
@@ -76,7 +80,12 @@ target) and run with the Swift 6.4 toolchain's runtime on
 - `perform` returns only once the body's producer has returned. It is
   cancelled when the request ends, and a writer's calls throw then; but a
   producer that waits on something of its own that ignores cancellation
-  keeps `perform` from returning until that wait ends.
+  keeps `perform` from returning until that wait ends. In the same way it
+  holds up a body sent again.
+- A response that is complete before the request body ends the request, and
+  the rest of the body is not sent. Not so a chunked 2xx response over
+  HTTP/1.1: curl does not tell Gabriel that its last chunk came, so the
+  reader's end waits for the producer, or for the timeout.
 - `RequestOptions.timeout` limits the whole request, reading the body included
   (Gabriel's request timeout), not a stall.
 - `Gabriel`'s network watch (connections dropped when the path changes) is
