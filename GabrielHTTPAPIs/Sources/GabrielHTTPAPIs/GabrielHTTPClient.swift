@@ -101,6 +101,11 @@ public struct GabrielHTTPClient: HTTPClient {
         guard let authority = request.authority?.trimmingCharacters(in: .whitespaces), !authority.isEmpty else {
             throw Gabriel.Error(.invalidArgument, "the request has no authority")
         }
-        return "\(scheme)://\(authority)\(request.path ?? "/")"
+        // "@other.example/" would move the request, credentials included, to another host
+        let path = request.path ?? "/"
+        guard path.hasPrefix("/") else {
+            throw Gabriel.Error(.invalidArgument, "the path does not start with \"/\"")
+        }
+        return "\(scheme)://\(authority)\(path)"
     }
 }

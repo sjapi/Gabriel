@@ -134,6 +134,9 @@ import Testing
         }
         #expect(await kind(HTTPRequest(method: .get, scheme: "ftp", authority: "127.0.0.1", path: "/")) == .invalidArgument)
         #expect(await kind(request(1, "/")) == .connect)
+        for path in ["@127.0.0.1/", "*", "", "?query"] {   // the first would change the host
+            #expect(await kind(request(1, path)) == .invalidArgument, "\(path)")
+        }
         #expect(running(client) == 0)
     }
 
