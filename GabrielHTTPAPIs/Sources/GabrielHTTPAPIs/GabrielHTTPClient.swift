@@ -60,7 +60,9 @@ public struct GabrielHTTPClient: HTTPClient {
     /// body or the handler throws; an HTTP error status is a response, not an error.
     ///
     /// A body with `knownLength` 0 is sent empty (`Content-Length: 0`) without running its
-    /// producer; a negative `knownLength` is an `.invalidArgument` error.
+    /// producer; a negative `knownLength` is an `.invalidArgument` error. So is a request whose
+    /// path does not start with "/", or whose headers contradict the length of its body: a
+    /// `Transfer-Encoding`, or a `Content-Length` that is not `knownLength`.
     public func perform<Return: ~Copyable>(
         request: HTTPRequest,
         body: consuming HTTPClientRequestBody<Writer>?,

@@ -211,6 +211,30 @@ import Testing
     }
 
     @available(anyAppleOS 27.0, *)
+    @Test func headersThatContradictTheBodyAreRefused() async throws {
+        let client = GabrielHTTPClient()
+        func sends(_ name: HTTPField.Name, _ value: String, known: Int64?) async throws -> Bool {
+            do {
+                let echo = try await send(to: "/echo", client: client, headers: [name: value], body: .restartable(knownLength: known) { writer in
+                    var buffer = UniqueArray<UInt8>(copying: "hello".utf8)
+                    try await writer.finish(buffer: &buffer, finalElement: nil)
+                })
+                #expect(String(decoding: echo.body, as: UTF8.self) == (known == 0 ? "" : "hello"))
+                return true
+            } catch let error as Gabriel.Error where error.kind == .invalidArgument {
+                return false
+            }
+        }
+        #expect(try await sends(.contentLength, "5", known: 5))
+        #expect(try await sends(.contentLength, "0", known: 0))
+        #expect(try await !sends(.contentLength, "3", known: 5))
+        #expect(try await !sends(.contentLength, "5", known: nil))
+        #expect(try await !sends(.contentLength, "5", known: 0))
+        #expect(try await !sends(.transferEncoding, "chunked", known: nil))
+        #expect(running(client) == 0)
+    }
+
+    @available(anyAppleOS 27.0, *)
     @Test func bodyErrorsEndTheRequest() async throws {
         let client = GabrielHTTPClient()
         struct Broken: Error {}
@@ -304,10 +328,10 @@ import Testing
 
     /// Sends `body` to an EchoServer path and returns what /echo answers.
     @available(anyAppleOS 27.0, *)
-    private func send(to path: String, client: GabrielHTTPClient,
+    private func send(to path: String, of server: EchoServer = EchoServer(), client: GabrielHTTPClient, headers: HTTPFields = [:],
                       body: HTTPClientRequestBody<GabrielHTTPClient.Writer>) async throws -> (body: [UInt8], trailers: String) {
-        let server = EchoServer()
-        let request = HTTPRequest(method: .post, scheme: "http", authority: "127.0.0.1:\(server.port)", path: path)
+        let request = HTTPRequest(method: .post, scheme: "http", authority: "127.0.0.1:\(server.port)", path: path,
+                                  headerFields: headers)
         return try await client.perform(request: request, body: body, options: client.defaultRequestOptions) { response, reader in
             #expect(response.status == .ok)
             var array = UniqueArray<UInt8>(minimumCapacity: 8 << 20)

@@ -75,6 +75,7 @@ final class Transfer: Sendable {
             }
             length = checked
         }
+        try Self.checkFraming(request.headerFields, length: body == nil ? 0 : body?.knownLength)
         try state.withLock { s in
             if s.cancelled { throw CancellationError() }
             s.seekable = body?.isSeekable ?? false
@@ -112,6 +113,17 @@ final class Transfer: Sendable {
             engine.live.add(1, ordering: .relaxed)
         }
         return streams
+    }
+
+    /// curl frames the body: it would send a Content-Length of the caller next to its chunks, or
+    /// in place of the real length, and the server would read the end of the body wrong.
+    private static func checkFraming(_ fields: HTTPFields, length: Int64?) throws {
+        guard fields[.transferEncoding] == nil else {
+            throw Gabriel.Error(.invalidArgument, "Transfer-Encoding is set by the client, not by the request")
+        }
+        if let value = fields[.contentLength], value != length.map(String.init) {
+            throw Gabriel.Error(.invalidArgument, "Content-Length is not the knownLength of the body")
+        }
     }
 
     private static func tls(_ version: TLSVersion, else standard: TLSVersion) -> gab_tls_version {
