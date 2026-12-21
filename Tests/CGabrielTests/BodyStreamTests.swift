@@ -198,6 +198,26 @@ final class BodyWriter: @unchecked Sendable {
         #expect(client.start(server.url("/echo"), method: "POST", bodyStream: true).task == 0)   // no on_body_wanted
     }
 
+    @Test func headersThatContradictTheBodysFramingAreRefused() {
+        func task(_ headers: [(String, String)], length: Int) -> gab_task {
+            let r = Recorder()
+            r.onBodyWanted = { _, _ in }
+            client.start(server.url("/hang"), method: "POST", headers: headers, bodyStream: true, bodyLength: length,
+                         recorder: r)
+            gab_client_cancel(client.raw, r.task)
+            return r.task
+        }
+        #expect(task([("Content-Length", "5")], length: 0) == 0)    // next to chunks
+        #expect(task([("content-length", "0")], length: 0) == 0)
+        #expect(task([("Transfer-Encoding", "chunked")], length: 0) == 0)
+        #expect(task([("Transfer-Encoding", "chunked")], length: 5) == 0)
+        for wrong in ["3", "50", "+5", "05", "5, 5", "5 5", "x"] {
+            #expect(task([("Content-Length", wrong)], length: 5) == 0, "\(wrong)")
+        }
+        #expect(task([("Content-Length", "5"), ("Content-Length", "5")], length: 5) == 0)
+        #expect(task([("Content-Length", " 5 ")], length: 5) != 0)
+    }
+
     @Test func writesAreCheckedAgainstTheBodySoFar() {
         let r = Recorder()
         r.onBodyWanted = { _, _ in }

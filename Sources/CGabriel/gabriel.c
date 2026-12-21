@@ -1717,6 +1717,28 @@ static bool has_header(const gab_request *request, const char *name) {
     return false;
 }
 
+/* Whether the caller's headers leave the framing of a body_stream body to curl, which sends a
+ * Content-Length or chunks. curl sends a caller's Content-Length next to its own chunks, or in
+ * place of the real length: the server then reads the body's end in the wrong place (request
+ * smuggling). So no Transfer-Encoding, and a Content-Length only when it is body_length. */
+static bool stream_framing_valid(const gab_request *request) {
+    bool seen = false;
+    for (size_t i = 0; i < request->header_count; i++) {
+        const gab_header *h = &request->headers[i];
+        if (!h->name || !h->value) continue; /* skipped by header_list */
+        if (!strcasecmp(h->name, "Transfer-Encoding")) return false;
+        if (strcasecmp(h->name, "Content-Length")) continue;
+        char length[24];
+        snprintf(length, sizeof length, "%zu", request->body_length);
+        const char *v = h->value + strspn(h->value, " \t");
+        size_t n = strcspn(v, " \t");
+        if (seen || !request->body_length || n != strlen(length) || strncmp(v, length, n) || v[n + strspn(v + n, " \t")])
+            return false;
+        seen = true;
+    }
+    return true;
+}
+
 /* Whether a file's data is not on the device, as for an iCloud file not downloaded yet. */
 static bool stat_dataless(const struct stat *st) {
 #ifdef SF_DATALESS
@@ -1776,7 +1798,8 @@ gab_task gab_client_start(gab_client *c, const gab_request *request, const gab_c
     t->wanted = NO_OFFSET;
     if (request->body_stream) {
         bool head = request->method && !strcmp(request->method, "HEAD");
-        if (request->body || request->body_file || head || !callbacks->on_body_wanted) {
+        if (request->body || request->body_file || head || !callbacks->on_body_wanted ||
+            !stream_framing_valid(request)) {
             transfer_free(t);
             return 0;
         }

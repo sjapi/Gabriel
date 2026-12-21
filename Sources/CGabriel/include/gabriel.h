@@ -152,6 +152,8 @@ typedef struct gab_request {
                                           refused with HEAD, and without on_body_wanted). body_length is its
                                           length, sent as Content-Length, or 0 when it is not known: then
                                           HTTP/1.1 sends it chunked, and only then can trailers follow it.
+                                          gab_client_start refuses a Transfer-Encoding header with it, and a
+                                          Content-Length header that is not body_length.
                                           No Expect: 100-continue is sent for it, so a body that depends on
                                           the response (a bidirectional stream) works. A redirect that keeps
                                           the body, or a request sent again on a new connection, asks for it
