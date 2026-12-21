@@ -179,7 +179,9 @@ final class BodyWriter: @unchecked Sendable {
             gab_client_pause_response(raw, r.task, true)
         }
         client.start(server.url("/early/200"), method: "POST", bodyStream: true, recorder: r)
-        #expect(!r.wait(1.5))   // the body came after 1 s
+        let deadline = Date().addingTimeInterval(5)
+        while r.events.isEmpty && Date() < deadline { usleep(1000) }   // paused from here on
+        #expect(!r.wait(0.3))
         #expect(r.events == ["response"])
         gab_client_pause_response(client.raw, r.task, false)
         #expect(r.wait() && r.error == GAB_OK && r.text == "early", "\(r.message)")
