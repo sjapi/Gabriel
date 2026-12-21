@@ -18,6 +18,8 @@ import Synchronization
 @available(anyAppleOS 27.0, *)
 final class Transfer: Sendable {
     static let highWater = 256 << 10
+    /// Seconds (31 years); curl takes milliseconds in a long.
+    static let longestTimeout = 1e9
 
     let engine: Engine
     private let state = Mutex(State())
@@ -76,6 +78,12 @@ final class Transfer: Sendable {
             length = checked
         }
         try Self.checkFraming(request.headerFields, length: body == nil ? 0 : body?.knownLength)
+        var timeout = 0.0   // no limit
+        if let limit = options.timeout {
+            guard limit > .zero else { throw Gabriel.Error(.invalidArgument, "the timeout is not positive") }
+            let seconds = Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
+            timeout = min(max(seconds, 0.001), Self.longestTimeout)   // below 1 ms, curl would see no limit
+        }
         try state.withLock { s in
             if s.cancelled { throw CancellationError() }
             s.seekable = body?.isSeekable ?? false
@@ -92,7 +100,7 @@ final class Transfer: Sendable {
                         r.headers = headers
                         r.header_count = count
                         r.max_redirects = UInt32(clamping: max(0, options.maximumRedirects))
-                        r.timeout = options.timeout.map { Double($0.components.seconds) + Double($0.components.attoseconds) / 1e18 } ?? 0
+                        r.timeout = timeout
                         r.tls_min = tlsMin
                         r.tls_max = tlsMax
                         if streams {

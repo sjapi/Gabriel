@@ -40,7 +40,8 @@ public struct GabrielHTTPClient: HTTPClient {
         /// Redirects to follow (301, 302, 303, 307, 308); 0 returns the redirect itself.
         /// One more ends the request with a `.tooManyRedirects` error.
         public var maximumRedirects = 10
-        /// The whole request, including reading the body; nil: no limit.
+        /// The whole request, including reading the body; nil: no limit. Zero or less is an
+        /// `.invalidArgument` error.
         public var timeout: Duration? = .seconds(60)
 
         /// The defaults; change fields afterwards.
@@ -50,7 +51,8 @@ public struct GabrielHTTPClient: HTTPClient {
     /// The configuration's `timeout`, and the defaults of ``RequestOptions`` for the rest.
     public var defaultRequestOptions: RequestOptions {
         var options = RequestOptions()
-        options.timeout = timeout > 0 ? .milliseconds(Int64(timeout * 1000)) : nil
+        // as Gabriel: 0 is no limit; nor is more than a Duration can hold (.infinity)
+        options.timeout = timeout > 0 && timeout < Transfer.longestTimeout ? .seconds(timeout) : nil
         return options
     }
 

@@ -141,6 +141,37 @@ import Testing
     }
 
     @available(anyAppleOS 27.0, *)
+    @Test func timeoutsAtTheirLimits() async throws {
+        func standard(_ timeout: TimeInterval) -> Duration? {
+            var configuration = Gabriel.Configuration()
+            configuration.timeout = timeout
+            return GabrielHTTPClient(configuration: configuration).defaultRequestOptions.timeout
+        }
+        #expect(standard(2.5) == .seconds(2.5))
+        for none in [0, .infinity, .greatestFiniteMagnitude, .nan] { #expect(standard(none) == nil, "\(none)") }
+
+        let client = GabrielHTTPClient()
+        func kind(_ port: Int, _ path: String, _ timeout: Duration) async -> Gabriel.Error.Kind? {
+            var client = client
+            var options = client.defaultRequestOptions
+            options.timeout = timeout
+            do {
+                try await client.perform(request: request(port, path), options: options) { _, _ in }
+                return nil
+            } catch {
+                return (error as? Gabriel.Error)?.kind
+            }
+        }
+        try await withTestHTTPServer { port in
+            #expect(await kind(port, "/200", .zero) == .invalidArgument)
+            #expect(await kind(port, "/200", .seconds(-1)) == .invalidArgument)
+            #expect(await kind(port, "/stall", .microseconds(1)) == .timeout)   // not "no limit"
+            #expect(await kind(port, "/200", .seconds(Int64.max)) == nil)
+        }
+        #expect(running(client) == 0)
+    }
+
+    @available(anyAppleOS 27.0, *)
     @Test func redirectsCanBeReturned() async throws {
         var client = GabrielHTTPClient()
         try await withTestHTTPServer { port in
