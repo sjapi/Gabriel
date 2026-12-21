@@ -1286,7 +1286,8 @@ static bool retry_on_new_connection(gab_client *c, transfer *t, CURLcode result)
  * sending, and waits for a caller that may have nothing more to write until the timeout. Over
  * HTTP/2 and HTTP/3 it stops sending at the end of the response, and so does Gabriel here. Only
  * for a response with a Content-Length or without a body: curl does not tell when the last
- * chunk of a chunked one came. */
+ * chunk of a chunked one came. A gzip or deflate body cut short inside its Content-Length is
+ * not noticed: curl checks that only when it completes the transfer itself. */
 static bool answered_early(const transfer *t) {
     if (!t->has_stream || t->body_dropped || !t->final_head || t->redirecting || t->recv_paused) return false;
     long version = 0;

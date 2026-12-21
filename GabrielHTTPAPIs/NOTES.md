@@ -83,7 +83,8 @@ Swift 6.4. Green checks there are about `CGabriel` and `GabrielNet` only.
   keeps `perform` from returning until that wait ends. In the same way it
   holds up a body sent again.
 - A response that is complete before the request body ends the request, and
-  the rest of the body is not sent. Not so a chunked 2xx response over
+  the rest of the body is not sent, also when the producer is still writing:
+  a 2xx does not say that the server got all of it. Not so a chunked 2xx response over
   HTTP/1.1: curl does not tell Gabriel that its last chunk came, so the
   reader's end waits for the producer, or for the timeout.
 - `RequestOptions.timeout` limits the whole request, reading the body included

@@ -160,7 +160,11 @@ typedef struct gab_request {
                                           again (on_body_wanted); one that turns the request into GET drops it.
                                           A body sent again must have the same bytes each time.
                                           A response that is complete before the body is ends the request with
-                                          GAB_OK, and the rest of the body is not sent. The exception is a
+                                          GAB_OK, and the rest of the body is not sent, also when it is being
+                                          written: GAB_OK does not say that the server got all of it (with a
+                                          known length, bytes_sent below body_length shows it did not). Over
+                                          HTTP/1.1 such a response is not checked for a gzip or deflate body
+                                          that ends too soon. The exception is a
                                           chunked 2xx response over HTTP/1.1: the request then ends only once
                                           the body has, or with its timeout */
     gab_tls_version tls_min;         /**< the lowest TLS version an https:// request may use */

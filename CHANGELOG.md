@@ -28,7 +28,8 @@ fixes without breaking changes.
   of unknown length goes out chunked over HTTP/1.1, where trailer fields can follow
   it. A redirect that keeps the body, or a request curl sends again on a new
   connection, asks for it again from 0. A response that is complete before the body
-  ends the request, except a chunked 2xx one over HTTP/1.1. Headers that contradict
+  ends the request, and the rest of the body is not sent, except after a chunked 2xx
+  one over HTTP/1.1. Headers that contradict
   the body's framing (`Transfer-Encoding`, another `Content-Length`) are refused.
 - C: `gab_request.tls_min` and `tls_max` choose the lowest and highest TLS version
   of a request (`GAB_TLS_1_2`, `GAB_TLS_1_3`); 0 keeps the default, TLS 1.2 and up.
