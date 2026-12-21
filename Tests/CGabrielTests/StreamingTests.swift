@@ -31,7 +31,11 @@ import Testing
     @Test func pausedResponseDeliversNothingUntilResumed() {
         let r = Recorder()
         nonisolated(unsafe) let raw = client.raw
-        r.onResponse = { #expect(gab_client_pause_response(raw, r.task, true)) }
+        r.onResponse = {
+            // on_response has no task, and could in theory come before start sets it
+            while r.task == 0 { usleep(100) }
+            #expect(gab_client_pause_response(raw, r.task, true))
+        }
         client.start(server.url("/bytes/1000000"), recorder: r)
         usleep(300_000)
         #expect(r.events == ["response"])
