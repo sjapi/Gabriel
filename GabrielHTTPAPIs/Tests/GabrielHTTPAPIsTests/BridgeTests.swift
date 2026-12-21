@@ -281,6 +281,19 @@ import Testing
         #expect(echo.body.isEmpty && runs.load(ordering: .relaxed) == 0)
     }
 
+    /// All bytes of knownLength are out, so the server may have answered already.
+    @available(anyAppleOS 27.0, *)
+    @Test func aWholeBodyNeedsNoFinish() async throws {
+        let client = GabrielHTTPClient()
+        let echo = try await send(to: "/echo", client: client, body: .restartable(knownLength: 2) { writer in
+            var writer = writer
+            var buffer = UniqueArray<UInt8>(copying: "ok".utf8)
+            try await writer.write(buffer: &buffer)
+        })
+        #expect(String(decoding: echo.body, as: UTF8.self) == "ok")
+        #expect(running(client) == 0)
+    }
+
     @available(anyAppleOS 27.0, *)
     @Test func headersThatContradictTheBodyAreRefused() async throws {
         let client = GabrielHTTPClient()

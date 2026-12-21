@@ -223,7 +223,9 @@ final class Transfer: Sendable {
             } else {
                 try await body.produce(into: writer)
             }
-            if !state.withLock({ $0.ended || $0.generation != generation }) {
+            // with all knownLength bytes written the body is whole, finished or not: the request
+            // may have succeeded already
+            if !state.withLock({ $0.ended || $0.generation != generation || $0.written == $0.knownLength }) {
                 fail(Gabriel.Error(.invalidArgument, "the request body was not finished"), generation)
             }
         } catch is Stopped {
@@ -304,20 +306,30 @@ final class Transfer: Sendable {
         }
     }
 
-    /// Ends the body at `offset`, with trailers. A refusal of the C client is handled as in write.
+    /// Checks an end of the body at `offset` with `trailers`. For the writer to call before it
+    /// writes the last bytes: once curl has all of knownLength, the request can succeed before
+    /// a mistake is found.
+    func checkEnd(at offset: UInt64, trailers: HTTPFields?, generation: Int) throws {
+        try state.withLock { s in
+            guard s.generation == generation, s.outcome == nil else { throw Stopped() }
+            if let known = s.knownLength {
+                guard offset >= known else { throw Gabriel.Error(.invalidArgument, "the request body is shorter than its knownLength") }
+                guard offset == known else { throw Gabriel.Error(.invalidArgument, "the request body is longer than its knownLength") }
+                guard trailers?.isEmpty ?? true else { throw Gabriel.Error(.invalidArgument, "trailers need a request body without knownLength") }
+            }
+            // as the C client checks them (gab_client_start): no control character but HTAB
+            guard trailers?.allSatisfy({ $0.value.utf8.allSatisfy { $0 >= 0x20 && $0 != 0x7F || $0 == 0x09 } }) ?? true else {
+                throw Gabriel.Error(.invalidArgument, "a trailer value holds a control character")
+            }
+        }
+    }
+
+    /// Ends the body at `offset`, with trailers, both checked with checkEnd. A refusal of the C
+    /// client is handled as in write.
     func end(at offset: UInt64, trailers: HTTPFields?, generation: Int) async throws {
         let fields = trailers.map { $0.map { ($0.name.rawName, $0.value) } } ?? []
         let task = try state.withLock { s in
             guard s.generation == generation, s.outcome == nil else { throw Stopped() }
-            guard !s.ended else { throw Gabriel.Error(.invalidArgument, "the request body was ended twice") }
-            if let known = s.knownLength {
-                guard offset == known else { throw Gabriel.Error(.invalidArgument, "the request body is shorter than its knownLength") }
-                guard fields.isEmpty else { throw Gabriel.Error(.invalidArgument, "trailers need a request body without knownLength") }
-            }
-            // as the C client checks them (gab_client_start): no control character but HTAB
-            guard fields.allSatisfy({ $0.1.utf8.allSatisfy { $0 >= 0x20 && $0 != 0x7F || $0 == 0x09 } }) else {
-                throw Gabriel.Error(.invalidArgument, "a trailer value holds a control character")
-            }
             s.ended = true   // before gab_client_end_body: curl may want the body again at once
             return s.task
         }

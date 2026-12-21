@@ -80,7 +80,10 @@ extension GabrielHTTPClient {
         public mutating func write<Buffer: RangeReplaceableContainer<UInt8> & ~Copyable>(
             buffer: inout Buffer
         ) async throws(any Error) where Buffer.Element: ~Copyable {
-            let bytes = Self.take(&buffer)
+            try await write(Self.take(&buffer))
+        }
+
+        private mutating func write(_ bytes: [UInt8]) async throws {
             guard !bytes.isEmpty else { return }
             try await transfer.write(bytes, at: offset, generation: generation)
             offset += UInt64(bytes.count)
@@ -91,8 +94,10 @@ extension GabrielHTTPClient {
             buffer: inout Buffer,
             finalElement: consuming HTTPFields?
         ) async throws(any Error) where Buffer.Element: ~Copyable {
-            try await write(buffer: &buffer)
-            try await transfer.end(at: offset, trailers: finalElement, generation: generation)
+            let bytes = Self.take(&buffer), trailers = finalElement
+            try transfer.checkEnd(at: offset + UInt64(bytes.count), trailers: trailers, generation: generation)
+            try await write(bytes)
+            try await transfer.end(at: offset, trailers: trailers, generation: generation)
         }
 
         private static func take<Buffer: RangeReplaceableContainer<UInt8> & ~Copyable>(_ buffer: inout Buffer) -> [UInt8] {
