@@ -12,6 +12,8 @@ Three things tell you:
 - **The CVE check** (`.github/workflows/cve.yml`, every day). It opens one issue
   per CVE in a pinned version, titled `CVE-XXXX-YYYY in curl 8.23.0`. The issue
   says which version fixes it.
+  If the CVE does not affect Gabriel, add it to `cve-reviewed.txt` with the
+  reason and close the issue: the check passes again, until the version changes.
 - **The update workflow** (`.github/workflows/update-deps.yml`, every day,
   30 minutes after the CVE check). For each library with a newer stable
   release, it opens a pull request named `Update curl to 8.24.0` on the branch

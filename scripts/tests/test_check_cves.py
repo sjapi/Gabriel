@@ -213,6 +213,52 @@ class CurrentVersionTests(unittest.TestCase):
             self.assertIn(url, urls)
 
 
+class ReviewedTests(unittest.TestCase):
+    """cve-reviewed.txt, on the old pins, which have many findings."""
+
+    def run_reviewed(self, text, overrides=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            reviewed, issues = pathlib.Path(tmp) / "reviewed.txt", pathlib.Path(tmp) / "issues.json"
+            reviewed.write_text(text)
+            code, out = run_main(FIXTURES / "deps-old.lock", FakeHttp(overrides),
+                                 "--reviewed", str(reviewed), "--issues", str(issues))
+            return code, out, json.loads(issues.read_text()) if issues.exists() else None
+
+    def all_entries(self):
+        findings, _ = cc.check(OLD, FakeHttp())
+        return [f"{f.cve} {f.library} {f.version} not built" for f in findings]
+
+    def test_only_reviewed_cves_pass_and_are_still_printed(self):
+        entries = self.all_entries()
+        code, out, issues = self.run_reviewed("# comment\n\n" + "\n".join(entries))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(issues, [])
+        self.assertIn("CVE-2024-28182 in nghttp2 1.50.0: not built", out)
+
+    def test_one_cve_that_is_not_reviewed_fails(self):
+        entries = [e for e in self.all_entries() if "CVE-2024-28182" not in e]
+        code, out, issues = self.run_reviewed("\n".join(entries))
+        self.assertEqual(code, 1, out)
+        self.assertEqual([i["title"] for i in issues], ["CVE-2024-28182 in nghttp2 1.50.0"])
+
+    def test_entry_for_another_version_does_not_count(self):
+        entries = [e.replace("nghttp2 1.50.0", "nghttp2 1.49.0") for e in self.all_entries()]
+        code, out, _ = self.run_reviewed("\n".join(entries))
+        self.assertEqual(code, 1, out)
+
+    def test_failed_source_still_fails(self):
+        overrides = {("GET", cc.CURL_FEED, None): cc.SourceError("down")}
+        code, out, _ = self.run_reviewed("\n".join(self.all_entries()), overrides)
+        self.assertEqual(code, 2, out)
+
+    def test_entry_without_a_reason_is_an_error(self):
+        code, out, _ = self.run_reviewed("CVE-2024-28182 nghttp2 1.50.0")
+        self.assertEqual(code, 2, out)
+
+    def test_the_real_file_parses(self):
+        cc.parse_reviewed((HERE.parent.parent / "cve-reviewed.txt").read_text())
+
+
 class ErrorTests(unittest.TestCase):
     """A source that cannot be read must never look like a clean result."""
 
