@@ -27,4 +27,6 @@ every day and on every pull request that changes `deps.lock`: it looks up the
 pinned commits in [OSV](https://osv.dev) and the versions in each project's own
 advisories (curl's `vuln.json`, OpenSSL's CVE records, the GitHub advisories
 of nghttp2, ngtcp2 and nghttp3), and opens an issue for each CVE it finds, with the version that
-fixes it. Run it locally with `python3 scripts/check-cves.py`.
+fixes it. CVEs that do not affect Gabriel are listed in
+[`cve-reviewed.txt`](cve-reviewed.txt) with the reason. Run it locally with
+`python3 scripts/check-cves.py`.

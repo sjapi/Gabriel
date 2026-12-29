@@ -76,7 +76,8 @@ tests the local build. Releasing: add a `CHANGELOG.md` section, then
 dispatch and on pull requests that touch `deps.lock`. It queries OSV by each
 pinned commit (after checking that a known-vulnerable canary commit still
 returns advisories) plus curl's `vuln.json`, OpenSSL's CVE JSON records and
-nghttp2's GitHub advisories, merged by CVE id. Exit 0 clean, 1 CVEs found,
+nghttp2's GitHub advisories, merged by CVE id. Exit 0 clean (or only CVEs
+listed in `cve-reviewed.txt`, which do not affect Gabriel), 1 CVEs found,
 2 a source failed (never reported as clean). Daily and manual runs open or
 update one issue per CVE, titled `CVE-XXXX-YYYY in <library> <version>`; pull
 requests only report. Its tests use recorded fixtures, no network:

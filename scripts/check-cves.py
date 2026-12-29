@@ -10,9 +10,12 @@ Sources, merged by CVE id:
   nghttp2, ngtcp2,       their GitHub security advisories (nghttp3 has had none
   nghttp3                so far, so an empty list is fine for it)
 
-usage: check-cves.py [--lock deps.lock] [--issues issues.json]
+usage: check-cves.py [--lock deps.lock] [--reviewed cve-reviewed.txt] [--issues issues.json]
 
-Exit status: 0 no known CVEs, 1 CVEs found, 2 a source could not be read
+CVEs listed in cve-reviewed.txt for the exact pinned version do not affect
+Gabriel: they are printed, but do not fail the check and get no issue.
+
+Exit status: 0 no known CVEs (or only reviewed ones), 1 CVEs found, 2 a source could not be read
 (the result is unknown; found CVEs are still printed). --issues writes one
 {"title", "body"} per CVE for the workflow that files GitHub issues.
 Python 3.9+, standard library only. Tests: python3 -m unittest discover -s scripts/tests
@@ -80,6 +83,20 @@ def parse_lock(text):
     if not deps:
         raise SourceError("deps.lock lists no libraries")
     return deps
+
+
+def parse_reviewed(text):
+    """{(cve, library, version): reason}; a reason is required."""
+    reviewed = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 3)
+        if len(parts) != 4:
+            raise SourceError(f"cve-reviewed.txt: cannot parse line {line!r}")
+        reviewed[tuple(parts[:3])] = parts[3]
+    return reviewed
 
 
 def version_of(tag):
@@ -442,7 +459,8 @@ def issue_body(f):
         "then `scripts/build-deps.sh`, run the tests and commit `Vendor/` and `deps.lock`.",
         "",
         "Opened by `.github/workflows/cve.yml` (`scripts/check-cves.py`). If Gabriel is not affected "
-        "(for example the vulnerable feature is not built), close this issue with a comment; it will not be reopened.",
+        "(for example the vulnerable feature is not built), add the CVE to `cve-reviewed.txt` with the reason and close "
+        "this issue; until then the check keeps failing.",
     ])
 
 
@@ -450,20 +468,28 @@ def main(argv=None, http=None, out=sys.stdout):
     root = pathlib.Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--lock", default=str(root / "deps.lock"), help="deps.lock to check")
-    parser.add_argument("--issues", help="write a JSON list of {title, body}, one per CVE")
+    parser.add_argument("--reviewed", default=str(root / "cve-reviewed.txt"), help="CVEs that do not affect Gabriel")
+    parser.add_argument("--issues", help="write a JSON list of {title, body}, one per CVE that is not reviewed")
     args = parser.parse_args(argv)
     http = http or Http(github_token=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
 
     try:
         deps = parse_lock(pathlib.Path(args.lock).read_text())
+        reviewed = parse_reviewed(pathlib.Path(args.reviewed).read_text())
     except (OSError, SourceError) as e:
         print(f"ERROR: {e}", file=out)
         return 2
-    findings, errors = check(deps, http)
+    found, errors = check(deps, http)
+    findings = [f for f in found if (f.cve, f.library, f.version) not in reviewed]
+    harmless = [f for f in found if (f.cve, f.library, f.version) in reviewed]
 
     print("Checked: " + ", ".join(f"{d.name} {d.version} ({d.commit[:7]})" for d in deps), file=out)
     if findings:
         print(f"\n{len(findings)} known CVE(s):\n\n{table(findings)}", file=out)
+    if harmless:
+        print(f"\n{len(harmless)} reviewed CVE(s) that do not affect Gabriel (cve-reviewed.txt):\n", file=out)
+        for f in harmless:
+            print(f"  {f.cve} in {f.library} {f.version}: {reviewed[f.cve, f.library, f.version]}", file=out)
     if args.issues:
         issues = [{"title": issue_title(f), "body": issue_body(f)} for f in findings]
         pathlib.Path(args.issues).write_text(json.dumps(issues, indent=2) + "\n")
@@ -474,7 +500,7 @@ def main(argv=None, http=None, out=sys.stdout):
         return 2
     if findings:
         return 1
-    print("No known CVEs.", file=out)
+    print("\nNo CVEs that affect Gabriel." if harmless else "No known CVEs.", file=out)
     return 0
 
 
