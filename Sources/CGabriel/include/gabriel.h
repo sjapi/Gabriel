@@ -8,6 +8,8 @@
  *
  *     on_response (once, at most)  ->  on_data (zero or more)  ->  on_complete (exactly once)
  *
+ * with on_trailers, when set and the response has trailers, just before on_complete.
+ *
  * WebSockets (gab_ws_open) run on the same thread; see the WebSockets section.
  * HTTP/3 (QUIC) is used only when asked for with GAB_HTTP_3.
  *
@@ -103,6 +105,13 @@ void gab_client_destroy(gab_client *client);
 
 /* ---- requests ----------------------------------------------------------- */
 
+/** A TLS protocol version, the lowest or highest a request may use. */
+typedef enum gab_tls_version {
+    GAB_TLS_DEFAULT = 0, /**< lowest: TLS 1.2; highest: the highest the TLS library supports (1.3) */
+    GAB_TLS_1_2,         /**< TLS 1.2 */
+    GAB_TLS_1_3,         /**< TLS 1.3 */
+} gab_tls_version;
+
 /** A request. Start from gab_request_make(); everything is copied on start. */
 typedef struct gab_request {
     const char *method;              /**< "GET", "POST", ...; NULL: "GET" */
@@ -138,6 +147,30 @@ typedef struct gab_request {
                                           with GAB_ERR_INTERNAL.
                                           Sent again from its start after a redirect that keeps the body.
                                           gab_ws_open refuses it */
+    bool body_stream;                /**< the body is written while the request runs, with gab_client_write_body
+                                          and gab_client_end_body, in place of body and body_file (both NULL;
+                                          refused with HEAD, and without on_body_wanted). body_length is its
+                                          length, sent as Content-Length, or 0 when it is not known: then
+                                          HTTP/1.1 sends it chunked, and only then can trailers follow it.
+                                          gab_client_start refuses a Transfer-Encoding header with it, and a
+                                          Content-Length header that is not body_length.
+                                          No Expect: 100-continue is sent for it, so a body that depends on
+                                          the response (a bidirectional stream) works. A redirect that keeps
+                                          the body, or a request sent again on a new connection, asks for it
+                                          again (on_body_wanted); one that turns the request into GET drops it.
+                                          A body sent again must have the same bytes each time.
+                                          A response that is complete before the body is ends the request with
+                                          GAB_OK, and the rest of the body is not sent, also when it is being
+                                          written: GAB_OK does not say that the server got all of it (with a
+                                          known length, bytes_sent below body_length shows it did not). Over
+                                          HTTP/1.1 such a response is not checked for a gzip or deflate body
+                                          that ends too soon. The exception is a
+                                          chunked 2xx response over HTTP/1.1: the request then ends only once
+                                          the body has, or with its timeout */
+    gab_tls_version tls_min;         /**< the lowest TLS version an https:// request may use */
+    gab_tls_version tls_max;         /**< the highest; GAB_TLS_1_2 keeps a GAB_HTTP_3 client on TCP (QUIC is
+                                          TLS 1.3 only). gab_client_start refuses tls_min above tls_max;
+                                          gab_ws_open ignores both */
 } gab_request;
 
 /** A request with no body, a 60 s timeout and up to 10 redirects. */
@@ -159,7 +192,7 @@ typedef struct gab_metrics {
     double tls_handshake;            /**< TLS handshake done (part of the QUIC handshake for HTTP/3); 0 for plain HTTP */
     double first_byte;               /**< first response byte received */
     double total;                    /**< whole transfer finished */
-    uint64_t bytes_sent;             /**< request body bytes */
+    uint64_t bytes_sent;             /**< request body bytes; for a chunked body_stream with the chunk framing */
     uint64_t bytes_received;         /**< response body bytes, after decoding */
     uint32_t redirects;              /**< redirects followed */
     bool reused_connection;          /**< an open connection was reused */
@@ -174,11 +207,27 @@ typedef struct gab_callbacks {
     void (*on_data)(void *context, const void *data, size_t length);
     /** Always called exactly once, last. message is a readable detail or "". */
     void (*on_complete)(void *context, gab_error error, const char *message, const gab_metrics *metrics);
-    /** Optional, NULL: none. Body bytes sent so far, of total, each time more are sent; sent
-     *  reaches total only once the whole body is sent, so not when the server answers (413,
-     *  a redirect that drops the body) before. A redirect that sends the body again, or a
+    /** Optional, NULL: none. Body bytes sent so far, of total (0 for a body_stream of unknown
+     *  length, whose bytes include the chunk framing over HTTP/1.1), each time more are sent;
+     *  sent reaches total only once the whole body is sent, so not when the server answers
+     *  (413, a redirect that drops the body) before. A redirect that sends the body again, or a
      *  request sent again on a new connection (HTTP/2 REFUSED_STREAM, say), starts again from 0. */
     void (*on_upload_progress)(void *context, uint64_t sent, uint64_t total);
+    /** Optional, NULL: none. The trailer fields that followed the body (HTTP/1.1 chunked,
+     *  HTTP/2, HTTP/3), in order received; called only when there are some, after the last
+     *  on_data and just before on_complete with GAB_OK. Pointers are valid only during the
+     *  call. Without it, trailers are dropped. */
+    void (*on_trailers)(void *context, const gab_header *trailers, size_t count);
+    /** Needed with body_stream, NULL otherwise. Curl has taken every body byte written so far
+     *  and can take more, or asks for bytes and none are written: write the body from offset,
+     *  with gab_client_write_body (or end it). One write at a time, each followed by this call,
+     *  keeps the bytes held in memory to about one write (backpressure). Called twice in a row
+     *  for the same offset only when the body must be sent again. An offset below the bytes
+     *  already written, or any call after the body was ended (even an empty body, ended at 0),
+     *  means the body must be sent again from 0: after a redirect that keeps it, or when curl
+     *  sends the request again on a new connection. The first call can come before gab_client_start
+     *  returns: write to the task passed here, not to the one gab_client_start returns. */
+    void (*on_body_wanted)(void *context, gab_task task, uint64_t offset);
 } gab_callbacks;
 
 /** Starts a request. Returns 0 without calling any callback when the client,
@@ -188,9 +237,38 @@ typedef struct gab_callbacks {
  *  returning. */
 gab_task gab_client_start(gab_client *client, const gab_request *request, const gab_callbacks *callbacks);
 
+/** Writes bytes of the body of a body_stream request; offset is where they start in the body.
+ *  Bytes before the offset curl needs next are skipped, so a body written again from 0 after
+ *  on_body_wanted asked for a smaller offset is fine. Its bytes must be the same each time: a
+ *  write of the old attempt that races with the rewind can be taken into the new one, and the
+ *  bytes it covered are then skipped when written again. Data is copied before returning; curl takes
+ *  it later, and on_body_wanted follows. Thread-safe. Returns false when the task is unknown,
+ *  finished or not a body_stream request, when its body has ended, when offset is past the
+ *  bytes written so far, or when the body would grow beyond body_length. After a redirect that
+ *  turned the request into GET, returns true and drops the bytes. */
+bool gab_client_write_body(gab_client *client, gab_task task, uint64_t offset, const void *data, size_t length);
+
+/** Ends the body of a body_stream request at offset, its whole length, followed by the trailer
+ *  fields (count 0: none). Trailers need a body of unknown length (body_length 0), which only
+ *  HTTP/1.1 sends chunked: when curl read the end of the body over HTTP/2 or HTTP/3, the request
+ *  fails with GAB_ERR_SEND once its response is complete. When it did not (a response that came
+ *  first, a redirect that turned the request into GET), the trailers are dropped without an
+ *  error: after a 303, say, this returns true. Thread-safe. Returns false as
+ *  gab_client_write_body does, when offset is not the length written (or not body_length), or
+ *  when a trailer is invalid as a header is (gab_client_start) or comes with a known length. */
+bool gab_client_end_body(gab_client *client, gab_task task, uint64_t offset, const gab_header *trailers,
+                         size_t trailer_count);
+
 /** Cancels a running request; its on_complete follows with GAB_ERR_CANCELLED.
  *  Returns false when the task is unknown or already finished. */
 bool gab_client_cancel(gab_client *client, gab_task task);
+
+/** Pauses (paused true) or resumes the response body of a running request: backpressure
+ *  for a reader slower than the network. While paused, on_data is not called and curl stops
+ *  reading the response; over HTTP/2 and HTTP/3 only this request's stream waits, not the
+ *  connection. The request's timeout keeps running. Thread-safe; returns false when the task is
+ *  unknown, already finished or a WebSocket. */
+bool gab_client_pause_response(gab_client *client, gab_task task, bool paused);
 
 /** Call when the network the client's connections use is gone, as when an iPhone leaves
  *  Wi-Fi for cellular: such a connection often says nothing, so a request on it would

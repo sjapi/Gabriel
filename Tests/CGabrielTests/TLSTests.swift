@@ -88,4 +88,34 @@ import Testing
         let r = client.fetch("https://example.com/", timeout: 20)
         #expect(r.error == GAB_ERR_TLS, "\(r.message)")
     }
+
+    @Test func requestChoosesItsTLSVersions() {
+        let client = Client(caFile: Resources.path("test-ca.pem"))
+        #expect(client.fetch(server.url("/tls")).text == "TLSv1.3")
+        // the defaults spelled out are the defaults: the connection is reused
+        let spelledOut = client.fetch(server.url("/tls"), tls: (GAB_TLS_1_2, GAB_TLS_1_3))
+        #expect(spelledOut.text == "TLSv1.3" && spelledOut.metrics.reused_connection)
+        #expect(client.fetch(server.url("/tls"), tls: (GAB_TLS_DEFAULT, GAB_TLS_1_2)).text == "TLSv1.2")
+        #expect(client.fetch(server.url("/tls"), tls: (GAB_TLS_1_2, GAB_TLS_1_2)).text == "TLSv1.2")
+        #expect(client.fetch(server.url("/tls"), tls: (GAB_TLS_1_3, GAB_TLS_DEFAULT)).text == "TLSv1.3")
+        // a connection is reused only by a request with the same lowest and highest versions
+        #expect(server.connections == 3)
+    }
+
+    @Test func serverBelowTheLowestVersionFails() {
+        let old = TestServer(tls: true)
+        old.limitToTLS12()
+        let client = Client(caFile: Resources.path("test-ca.pem"))
+        #expect(client.fetch(old.url("/tls")).text == "TLSv1.2")
+        let r = client.fetch(old.url("/tls"), tls: (GAB_TLS_1_3, GAB_TLS_1_3))
+        #expect(r.error == GAB_ERR_TLS, "\(r.message)")
+        #expect(r.events == ["complete"])
+    }
+
+    @Test func invalidTLSVersionsAreRefused() {
+        let client = Client(caFile: Resources.path("test-ca.pem"))
+        #expect(client.start(server.url("/tls"), tls: (GAB_TLS_1_3, GAB_TLS_1_2)).task == 0)
+        #expect(client.start(server.url("/tls"), tls: (gab_tls_version(rawValue: 3), GAB_TLS_DEFAULT)).task == 0)
+        #expect(client.start(server.url("/tls"), tls: (GAB_TLS_DEFAULT, gab_tls_version(rawValue: 9))).task == 0)
+    }
 }

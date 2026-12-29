@@ -3,3 +3,5 @@ Artifacts/
 .build/
 .swiftpm/
 __pycache__/
+# a library package: its Package.swift pins the proposal; the rest resolves on each build
+/GabrielHTTPAPIs/Package.resolved

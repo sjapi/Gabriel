@@ -90,6 +90,7 @@ typedef struct conn {
     double slow_start;             /* when the slow reading started (monotonic seconds) */
     size_t slow_bytes;             /* bytes read since then */
     bool capture;                  /* HTTP/2: conn_write collects the HTTP/1.1 response in out */
+    const char *trailers;          /* trailer lines of a chunked request body, for /echo-trailers */
     char *out;
     size_t out_len, out_cap;
 } conn;
@@ -277,6 +278,14 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
         return respond(c, 200, extra, body, body_len, head, false);
     }
     if (!strcmp(path, "/headers")) return respond(c, 200, NULL, headers, strlen(headers), head, false);
+    if (!strcmp(path, "/tls")) { /* the TLS version of this connection */
+        const char *v = c->ssl ? SSL_get_version(c->ssl) : "none";
+        return respond(c, 200, NULL, v, strlen(v), head, false);
+    }
+    if (!strcmp(path, "/echo-trailers")) {
+        const char *t = c->trailers ? c->trailers : "";
+        return respond(c, 200, NULL, t, strlen(t), head, false);
+    }
     if (!strcmp(path, "/headers-out"))
         return respond(c, 200, "X-Custom: hello\r\nX-Multi: a\r\nX-Multi: b\r\n", "ok", 2, head, false);
     if (sscanf(path, "/status/%d", &arg) == 1) {
@@ -299,6 +308,16 @@ static bool handle(conn *c, const char *method, const char *path, const char *he
     if (!strcmp(path, "/trailer-location")) { /* 301 without Location, but a Location trailer */
         const char *r = "HTTP/1.1 301 Moved\r\nTransfer-Encoding: chunked\r\nTrailer: Location\r\n\r\n"
                         "5\r\nmoved\r\n0\r\nLocation: /get\r\n\r\n";
+        return conn_write(c, r, strlen(r));
+    }
+    if (!strcmp(path, "/trailers")) { /* chunked "hello", then two trailers */
+        const char *r = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-One, X-Two\r\n\r\n"
+                        "5\r\nhello\r\n0\r\nX-One: 1\r\nX-Two: 2\r\n\r\n";
+        return conn_write(c, r, strlen(r));
+    }
+    if (!strcmp(path, "/trailers-only")) { /* an empty chunked body, then a trailer */
+        const char *r = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-One\r\n\r\n"
+                        "0\r\nX-One: 1\r\n\r\n";
         return conn_write(c, r, strlen(r));
     }
     if (!strncmp(path, "/redirect-gzip?", 15)) { /* 302 whose gzip body does not decode */
@@ -643,6 +662,36 @@ static void ws_loop(conn *c, const char *path, const char *headers) {
     free(msg);
 }
 
+/* Reads a chunked request body into *body and its trailer lines into *trailers. */
+static bool read_chunked(conn *c, char **body, size_t *body_len, char **trailers) {
+    size_t cap = 0, tlen = 0, tcap = 0;
+    append(trailers, &tlen, &tcap, "", 0);
+    for (;;) {
+        char *eol;
+        while (!(eol = c->len ? memmem(c->buf, c->len, "\r\n", 2) : NULL))
+            if (!fill(c)) return false;
+        size_t n = strtoul(c->buf, NULL, 16);
+        consume(c, (size_t)(eol - c->buf) + 2);
+        if (!n) break;
+        while (c->len < n + 2)
+            if (!fill(c)) return false;
+        append(body, body_len, &cap, c->buf, n);
+        consume(c, n + 2);
+    }
+    for (;;) { /* trailer lines up to a blank line */
+        char *eol;
+        while (!(eol = c->len ? memmem(c->buf, c->len, "\r\n", 2) : NULL))
+            if (!fill(c)) return false;
+        size_t n = (size_t)(eol - c->buf) + 2;
+        if (n == 2) {
+            consume(c, 2);
+            return true;
+        }
+        append(trailers, &tlen, &tcap, c->buf, n);
+        consume(c, n);
+    }
+}
+
 /* Reads and serves requests until the peer closes or keep-alive ends. */
 static void serve(conn *c) {
     for (;;) {
@@ -662,15 +711,43 @@ static void serve(conn *c) {
         size_t cl_len = 0, body_len = 0;
         const char *cl = header_value(headers, "Content-Length", &cl_len);
         if (cl) body_len = (size_t)strtoull(cl, NULL, 10);
+        if (!strncmp(path, "/early/", 7)) { /* answers before reading the request body */
+            int code = atoi(path + 7);
+            free(head);
+            if (code == 204) { /* no body, and no Content-Length */
+                bool sent = conn_write(c, "HTTP/1.1 204 No Content\r\n\r\n", 27);
+                while (sent && fill(c)) c->len = 0;
+                return;
+            }
+            bool sent = respond(c, code, code >= 300 && code < 400 ? "Location: /method\r\n" : NULL, "early", 5, true,
+                                false) &&
+                        sleep_ms(c->server, 1000) && conn_write(c, "early", 5);
+            while (sent && fill(c)) c->len = 0; /* the body, until the client closes */
+            return;
+        }
         size_t ex_len = 0;
         if (header_value(headers, "Expect", &ex_len)) conn_write(c, "HTTP/1.1 100 Continue\r\n\r\n", 25);
 
-        while (c->len < body_len) {
-            if (!fill(c)) { free(head); return; }
+        size_t te_len = 0;
+        const char *te = header_value(headers, "Transfer-Encoding", &te_len);
+        char *body = NULL, *trailers = NULL;
+        if (te && te_len == 7 && !strncasecmp(te, "chunked", 7)) {
+            if (!read_chunked(c, &body, &body_len, &trailers)) {
+                free(head);
+                free(body);
+                free(trailers);
+                return;
+            }
+            if (!body) body = calloc(1, 1);
+        } else {
+            while (c->len < body_len) {
+                if (!fill(c)) { free(head); return; }
+            }
+            body = malloc(body_len + 1);
+            memcpy(body, c->buf, body_len);
+            consume(c, body_len);
         }
-        char *body = malloc(body_len + 1);
-        memcpy(body, c->buf, body_len);
-        consume(c, body_len);
+        c->trailers = trailers;
 
         /* keep only the header lines for /headers */
         char *blank = strstr(headers, "\r\n\r\n");
@@ -679,11 +756,14 @@ static void serve(conn *c) {
             ws_serve(c, path, headers);
             free(head);
             free(body);
+            free(trailers);
             return;
         }
         bool keep = handle(c, method, path, headers, body, body_len);
         free(head);
         free(body);
+        free(trailers);
+        c->trailers = NULL;
         if (!keep) return;
     }
 }
@@ -707,6 +787,7 @@ static void serve(conn *c) {
  *   /h2/hold-body/<n>          headers and the n bytes of /bytes/<n>, then the stream stays open
  *                              without more data until the client resets it
  *   /h2/big-header/<n>         200 with an X-Big header of n 'a' characters
+ *   /h2/trailers               200 "hello", then the trailers x-one: 1 and x-two: 2
  */
 
 typedef struct h2_stream {
@@ -715,6 +796,7 @@ typedef struct h2_stream {
     size_t headers_len, headers_cap, body_len, body_cap, out_len, out_cap, sent;
     size_t reset_at;               /* nonzero: reset the stream after this many body bytes */
     bool hold;                     /* keep the stream open after the body instead of ending it */
+    bool trailers;                 /* end the stream with trailers instead of the last DATA frame */
 } h2_stream;
 
 /* A stream's request, handled by a worker thread. */
@@ -795,7 +877,7 @@ static int h2_data(nghttp2_session *session, uint8_t flags, int32_t stream_id, c
 
 static nghttp2_ssize h2_read_body(nghttp2_session *session, int32_t stream_id, uint8_t *buf, size_t length,
                                   uint32_t *flags, nghttp2_data_source *source, void *user) {
-    (void)session, (void)stream_id, (void)user;
+    (void)user;
     h2_stream *st = source->ptr;
     size_t end = st->reset_at ? st->reset_at : st->out_len;
     if (st->sent == end && st->reset_at) return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE; /* RST_STREAM INTERNAL_ERROR */
@@ -804,6 +886,12 @@ static nghttp2_ssize h2_read_body(nghttp2_session *session, int32_t stream_id, u
     memcpy(buf, st->out + st->sent, n);
     st->sent += n;
     if (st->sent == st->out_len && !st->hold) *flags |= NGHTTP2_DATA_FLAG_EOF;
+    if (st->sent == st->out_len && st->trailers) {
+        nghttp2_nv nva[2] = {{(uint8_t *)"x-one", (uint8_t *)"1", 5, 1, NGHTTP2_NV_FLAG_NONE},
+                             {(uint8_t *)"x-two", (uint8_t *)"2", 5, 1, NGHTTP2_NV_FLAG_NONE}};
+        *flags |= NGHTTP2_DATA_FLAG_NO_END_STREAM;
+        nghttp2_submit_trailer(session, stream_id, nva, 2);
+    }
     return (nghttp2_ssize)n;
 }
 
@@ -952,6 +1040,14 @@ static bool h2_special(h2_conn *h, int32_t id, h2_stream *st) {
         for (int i = 0; i < arg; i++) st->out[i] = (char)((i * 31) % 251);
         st->out_len = st->out_cap = (size_t)arg;
         st->hold = true;
+        nghttp2_nv status = {(uint8_t *)":status", (uint8_t *)"200", 7, 3, NGHTTP2_NV_FLAG_NONE};
+        nghttp2_data_provider2 provider = {.source.ptr = st, .read_callback = h2_read_body};
+        nghttp2_submit_response2(session, id, &status, 1, &provider);
+        return true;
+    }
+    if (!strcmp(st->path, "/h2/trailers")) {
+        append(&st->out, &st->out_len, &st->out_cap, "hello", 5);
+        st->trailers = true;
         nghttp2_nv status = {(uint8_t *)":status", (uint8_t *)"200", 7, 3, NGHTTP2_NV_FLAG_NONE};
         nghttp2_data_provider2 provider = {.source.ptr = st, .read_callback = h2_read_body};
         nghttp2_submit_response2(session, id, &status, 1, &provider);
@@ -1951,6 +2047,10 @@ void ts_server_h3_refuse_after(ts_server *s, int ms) {
 }
 
 void ts_server_set_tls_delay(ts_server *s, int ms) { atomic_store(&s->tls_delay_ms, ms); }
+
+void ts_server_set_max_tls(ts_server *s, bool tls12) {
+    SSL_CTX_set_max_proto_version(s->tls, tls12 ? TLS1_2_VERSION : 0);
+}
 
 void ts_server_h3_close_connections(ts_server *s) {
 #if TS_HTTP3

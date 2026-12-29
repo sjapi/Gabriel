@@ -44,6 +44,8 @@ final class TestServer {
     func closeQUICConnections() { ts_server_h3_close_connections(raw) }
     func refuseQUIC(afterMilliseconds ms: Int32) { ts_server_h3_refuse_after(raw, ms) }
     func delayTLS(milliseconds ms: Int32) { ts_server_set_tls_delay(raw, ms) }
+    /// New TLS connections use TLS 1.2 at most; call before any request.
+    func limitToTLS12() { ts_server_set_max_tls(raw, true) }
     /// Requests seen with this key by the counting routes (/flaky, /h2/refuse, ...).
     func hits(_ key: Int32) -> UInt32 { ts_server_hits(raw, key) }
 
@@ -93,9 +95,12 @@ final class Client {
     deinit { gab_client_destroy(raw) }   // completes every started request before returning
 
     /// Starts a request and returns its recorder; strings are copied by the client.
+    /// With `bodyStream` the body is written through `recorder.onBodyWanted` (BodyWriter);
+    /// `bodyLength` 0 means its length is not known.
     @discardableResult
     func start(_ url: String, method: String = "GET", headers: [(String, String)] = [], body: Data? = nil,
-               bodyFile: String? = nil, timeout: Double = 10, maxRedirects: UInt32 = 10,
+               bodyFile: String? = nil, bodyStream: Bool = false, bodyLength: Int = 0, timeout: Double = 10,
+               maxRedirects: UInt32 = 10, tls: (min: gab_tls_version, max: gab_tls_version) = (GAB_TLS_DEFAULT, GAB_TLS_DEFAULT),
                recorder: Recorder = Recorder()) -> Recorder {
         let names = headers.map { strdup($0.0)! }, values = headers.map { strdup($0.1)! }
         defer { (names + values).forEach { free($0) } }
@@ -109,11 +114,15 @@ final class Client {
                         var request = gab_request_make(cMethod, cURL)
                         request.timeout = timeout
                         request.max_redirects = maxRedirects
+                        request.tls_min = tls.min
+                        request.tls_max = tls.max
                         request.headers = UnsafePointer(h.baseAddress)
                         request.header_count = h.count
                         let file = bodyFile.map { strdup($0)! }
                         defer { free(file) }
                         request.body_file = UnsafePointer(file)
+                        request.body_stream = bodyStream
+                        if bodyStream { request.body_length = bodyLength }
                         guard let body else { return gab_client_start(self.raw, &request, &callbacks) }
                         return body.withUnsafeBytes { b in
                             request.body = b.baseAddress ?? UnsafeRawPointer(bitPattern: 1)
@@ -135,9 +144,10 @@ final class Client {
     /// Runs a request to completion.
     func fetch(_ url: String, method: String = "GET", headers: [(String, String)] = [], body: Data? = nil,
                bodyFile: String? = nil, timeout: Double = 10, maxRedirects: UInt32 = 10,
+               tls: (min: gab_tls_version, max: gab_tls_version) = (GAB_TLS_DEFAULT, GAB_TLS_DEFAULT),
                recorder: Recorder = Recorder()) -> Recorder {
         let r = start(url, method: method, headers: headers, body: body, bodyFile: bodyFile, timeout: timeout,
-                      maxRedirects: maxRedirects, recorder: recorder)
+                      maxRedirects: maxRedirects, tls: tls, recorder: recorder)
         #expect(r.wait(), "request did not complete")
         return r
     }
@@ -150,24 +160,39 @@ final class Recorder: @unchecked Sendable {
     /// Optional detector shared by the recorders of one client.
     let monitor: OverlapMonitor?
 
-    /// With `progress`, records every on_upload_progress call.
-    init(monitor: OverlapMonitor? = nil, progress: Bool = false) {
+    /// With `progress`, records every on_upload_progress call; with `trailers`, on_trailers.
+    init(monitor: OverlapMonitor? = nil, progress: Bool = false, trailers: Bool = false) {
         self.monitor = monitor
         self.recordsProgress = progress
+        self.recordsTrailers = trailers
     }
 
     private let recordsProgress: Bool
+    private let recordsTrailers: Bool
     /// Runs on the network thread after each recorded progress call, with the bytes sent.
     var onProgress: (@Sendable (UInt64) -> Void)?
+    /// Runs on the network thread after on_response is recorded.
+    var onResponse: (@Sendable () -> Void)?
     private var _progress: [(sent: UInt64, total: UInt64)] = []
     var progress: [(sent: UInt64, total: UInt64)] { lock.withLock { _progress } }
 
-    var task: gab_task = 0
+    private var _task: gab_task = 0
+    var task: gab_task {
+        get { lock.withLock { _task } }
+        set { lock.withLock { _task = newValue } }
+    }
+    /// Runs on the network thread after each on_body_wanted is recorded, with its task and
+    /// offset; set before the start. The first can come before `task` is set.
+    var onBodyWanted: (@Sendable (gab_task, UInt64) -> Void)?
+    private var _wanted: [UInt64] = []
+    /// The offsets passed to on_body_wanted.
+    var wanted: [UInt64] { lock.withLock { _wanted } }
     private var _events: [String] = []
     private var _status: Int = 0
     private var _httpVersion: Int = 0
     private var _url: String = ""
     private var _headers: [(String, String)] = []
+    private var _trailers: [(String, String)] = []
     private var _body: Data = Data()
     private var _chunks: Int = 0
     private var _error: gab_error? = nil
@@ -181,6 +206,7 @@ final class Recorder: @unchecked Sendable {
     var httpVersion: Int { lock.withLock { _httpVersion } }
     var url: String { lock.withLock { _url } }
     var headers: [(String, String)] { lock.withLock { _headers } }
+    var trailers: [(String, String)] { lock.withLock { _trailers } }
     var body: Data { lock.withLock { _body } }
     var chunks: Int { lock.withLock { _chunks } }
     var error: gab_error? { lock.withLock { _error } }
@@ -216,6 +242,7 @@ final class Recorder: @unchecked Sendable {
                     r._url = String(cString: p.url)
                     r._headers = headers
                 }
+                r.onResponse?()
                 r.leave()
             },
             on_data: { ctx, data, length in
@@ -245,7 +272,20 @@ final class Recorder: @unchecked Sendable {
                 let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
                 r.lock.withLock { r._progress.append((sent, total)) }
                 r.onProgress?(sent)
-            } : nil)
+            } : nil,
+            on_trailers: recordsTrailers ? { ctx, fields, count in
+                let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
+                let trailers = (0..<count).map { (String(cString: fields![$0].name), String(cString: fields![$0].value)) }
+                r.lock.withLock {
+                    r._events.append("trailers")
+                    r._trailers = trailers
+                }
+            } : nil,
+            on_body_wanted: onBodyWanted == nil ? nil : { ctx, task, offset in
+                let r = Unmanaged<Recorder>.fromOpaque(ctx!).takeUnretainedValue()
+                r.lock.withLock { r._wanted.append(offset) }
+                r.onBodyWanted?(task, offset)
+            })
     }
 }
 
