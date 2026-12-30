@@ -35,6 +35,7 @@ import urllib.request
 OSV_QUERY = "https://api.osv.dev/v1/query"
 CURL_FEED = "https://curl.se/docs/vuln.json"
 OPENSSL_INDEX = "https://openssl-library.org/news/secjson/"
+OPENSSL_PRODUCTS = ("OpenSSL", "OpenSSL Library")  # renamed in December 2026
 NGHTTP2_ADVISORIES = "https://api.github.com/repos/nghttp2/nghttp2/security-advisories?per_page=100"
 NGTCP2_ADVISORIES = "https://api.github.com/repos/ngtcp2/ngtcp2/security-advisories?per_page=100"
 NGHTTP3_ADVISORIES = "https://api.github.com/repos/ngtcp2/nghttp3/security-advisories?per_page=100"
@@ -336,8 +337,8 @@ def check_openssl_feed(http, dep):
         severity = next((m["other"]["content"].get("text") for m in cna.get("metrics") or []
                          if isinstance((m.get("other") or {}).get("content"), dict)), None)
         for affected in cna.get("affected") or []:
-            if affected.get("product") != "OpenSSL":
-                continue
+            if affected.get("product") not in OPENSSL_PRODUCTS:  # skipping it could hide a CVE
+                raise unexpected("OpenSSL " + name, f"product {affected.get('product')!r}")
             for v in affected.get("versions") or []:
                 if v.get("status") != "affected":
                     continue
