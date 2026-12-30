@@ -6,6 +6,7 @@ fields the checker reads:
   curl/vuln.json             https://curl.se/docs/vuln.json
   openssl/secjson.html       https://openssl-library.org/news/secjson/ (4 links kept)
   openssl/cve-*.json         https://openssl-library.org/news/secjson/cve-*.json
+                             (cve-2026-72896.json, recorded on 2026-12-31, is not in the index)
   nghttp2/advisories.json    https://api.github.com/repos/nghttp2/nghttp2/security-advisories
   ngtcp2/advisories.json     https://api.github.com/repos/ngtcp2/ngtcp2/security-advisories
   nghttp3/advisories.json    https://api.github.com/repos/ngtcp2/nghttp3/security-advisories (none yet)
@@ -147,6 +148,12 @@ class VulnerableVersionTests(unittest.TestCase):
         found = by_cve(cc.check_openssl_feed(FakeHttp(), dep), "openssl")
         self.assertEqual(found["CVE-2026-95691"].fixed, "4.1.1")
         self.assertEqual(found["CVE-2026-95691"].severity, "Low")
+
+    def test_openssl_feed_reads_records_with_the_new_product_name(self):
+        index = {("GET", cc.OPENSSL_INDEX, None): b'<a href="cve-2026-72896.json">'}
+        found = by_cve(cc.check_openssl_feed(FakeHttp(index), CURRENT[1]), "openssl")
+        self.assertEqual(found["CVE-2026-72896"].fixed, "4.1.2")
+        self.assertEqual(found["CVE-2026-72896"].severity, "Low")
 
     def test_osv_flags_nghttp2_1_50_0(self):
         found = by_cve(cc.check_osv(FakeHttp(), OLD[2]), "nghttp2")
@@ -293,6 +300,12 @@ class ErrorTests(unittest.TestCase):
 
     def test_openssl_index_without_links(self):
         self.assert_fails_loudly({("GET", cc.OPENSSL_INDEX, None): b"<html></html>"}, "no CVE files")
+
+    def test_openssl_unknown_product(self):
+        record = json.loads((FIXTURES / "openssl/cve-2023-0286.json").read_text())
+        record["containers"]["cna"]["affected"][0]["product"] = "OpenSSL Toolkit"
+        self.assert_fails_loudly({("GET", cc.OPENSSL_INDEX + "cve-2023-0286.json", None): json.dumps(record).encode()},
+                                 "OpenSSL Toolkit")
 
     def test_openssl_record_missing(self):
         self.assert_fails_loudly({("GET", cc.OPENSSL_INDEX + "cve-2023-0286.json", None): cc.SourceError("HTTP 404")}, "HTTP 404")
