@@ -3,7 +3,7 @@
 ![Gabriel](.github/social-preview.jpg)
 
 [![CI](https://github.com/sjapi/Gabriel/actions/workflows/ci.yml/badge.svg)](https://github.com/sjapi/Gabriel/actions/workflows/ci.yml)
-[![CVE check](https://github.com/sjapi/Gabriel/actions/workflows/cve.yml/badge.svg)](https://github.com/sjapi/Gabriel/actions/workflows/cve.yml)
+[![CVE check](https://img.shields.io/badge/CVE_check-daily-blue)](https://github.com/sjapi/Gabriel/actions/workflows/cve.yml)
 [![Swift versions](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fsjapi%2FGabriel%2Fbadge%3Ftype%3Dswift-versions)](https://swiftpackageindex.com/sjapi/Gabriel)
 [![Platforms](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fsjapi%2FGabriel%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/sjapi/Gabriel)
 
