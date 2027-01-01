@@ -1,0 +1,4 @@
+package = io.github.sjapi.gabriel.testserver
+headers = test_server.h
+headerFilter = test_server.h
+staticLibraries = libtestserver.a

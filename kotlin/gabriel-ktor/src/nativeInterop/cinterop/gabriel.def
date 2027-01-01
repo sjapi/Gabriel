@@ -1,0 +1,5 @@
+package = io.github.sjapi.gabriel.c
+headers = gabriel.h
+headerFilter = gabriel.h
+staticLibraries = libgabriel.a
+linkerOpts = -lz -framework CoreFoundation -framework Security -framework SystemConfiguration
