@@ -1,0 +1,89 @@
+name: Kotlin
+
+# The Ktor engine in kotlin/ (experimental): the same tests on the JVM (through JNI),
+# on macOS and on an iOS simulator, and the iOS device target is compiled and linked.
+# Only when something it is built from changes.
+
+on:
+  push:
+    branches: [main, kotlin-multiplatform]
+    paths: &paths
+      - kotlin/**
+      - Sources/CGabriel/**
+      - Tests/GabrielTestSupport/**
+      - Tests/CGabrielTests/Fixtures/**
+      - deps.lock
+      - scripts/build-deps.sh
+      - .github/workflows/kotlin.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kotlin-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      # the caches of ci.yml, with the same keys
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: Artifacts
+          key: deps-${{ hashFiles('deps.lock', 'scripts/build-deps.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            .build-deps
+            !.build-deps/*/*-build
+          key: build-deps-${{ hashFiles('deps.lock', 'scripts/build-deps.sh') }}
+          restore-keys: build-deps-
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git submodule update --init --checkout --depth 1 Vendor/curl Vendor/openssl Vendor/nghttp2 Vendor/ngtcp2 Vendor/nghttp3
+          scripts/build-deps.sh
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: |
+            kotlin/**/*.gradle.kts
+            kotlin/gradle/wrapper/gradle-wrapper.properties
+      # the Kotlin/Native compiler, about 1.8 GB unpacked
+      - uses: actions/cache@v6
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('kotlin/gabriel-ktor/build.gradle.kts') }}
+      - run: kotlin/scripts/build-apple.sh "$JAVA_HOME"
+      # first compile everything, so that no test shares the 3 cores with the compiler
+      - name: Compile
+        working-directory: kotlin
+        run: >-
+          ./gradlew --console=plain :gabriel-ktor:jvmTestClasses :gabriel-ktor:linkDebugTestMacosArm64
+          :gabriel-ktor:linkDebugTestIosSimulatorArm64 :gabriel-ktor:linkDebugTestIosArm64
+      # one suite after the other, and all of them even if one fails
+      - name: Test
+        working-directory: kotlin
+        run: >-
+          ./gradlew --console=plain --continue --max-workers=1 :gabriel-ktor:jvmTest
+          :gabriel-ktor:macosArm64Test :gabriel-ktor:iosSimulatorArm64Test
+      - name: Count the tests
+        if: always()
+        working-directory: kotlin
+        run: grep -ho '<testsuite [^>]*' gabriel-ktor/build/test-results/*/*.xml
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: kotlin-test-reports
+          path: |
+            kotlin/gabriel-ktor/build/reports/tests
+            kotlin/gabriel-ktor/build/test-results
